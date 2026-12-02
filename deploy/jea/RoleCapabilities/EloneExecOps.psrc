@@ -1,0 +1,18 @@
+@{
+    # JEA role capability for the SOP Execution Engine (test lab only).
+    # Exposes exactly the cmdlets the winrm_jea adapter uses, with parameter
+    # values restricted to the services in the pilot SOPs. Anything else is
+    # invisible to the engine's session.
+    GUID        = 'a6f0c8e2-3b1d-4f7a-9c55-2e8d7b4f1a90'
+    Author      = 'SOP Execution Engine team'
+    Description = 'Least-privilege service and DNS operations for the SOP Execution Engine'
+
+    VisibleCmdlets = @(
+        @{ Name = 'Get-Service';     Parameters = @{ Name = 'Name'; ValidateSet = 'Spooler', 'Dnscache', 'MSSQLSERVER' } },
+        @{ Name = 'Restart-Service'; Parameters = @{ Name = 'Name'; ValidateSet = 'Spooler', 'MSSQLSERVER' } },
+        @{ Name = 'Resolve-DnsName'; Parameters = @{ Name = 'Name'; ValidatePattern = '^[A-Za-z0-9.-]{1,253}$' },
+                                                  @{ Name = 'Type'; ValidateSet = 'A_AAAA' },
+                                                  @{ Name = 'DnsOnly' } },
+        'Clear-DnsClientCache'
+    )
+}

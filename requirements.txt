@@ -20,4 +20,7 @@ uvicorn[standard]>=0.29.0
 python-multipart>=0.0.9
 paramiko>=3.4.0
 pywinrm>=0.4.3
+pypsrp==0.8.1  # PowerShell Remoting for the WinRM JEA adapter (B3)
+opentelemetry-api==1.45.2  # Traces (B8)
+opentelemetry-sdk==1.45.2
 pytest>=8.0.0

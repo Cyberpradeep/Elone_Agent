@@ -108,3 +108,9 @@ knowledge_base/_uploads/*
 knowledge_base/_uploads/_processed_manifest.json
 gemini_monitor/daily_usage.json
 gemini_monitor/*.tmp
+
+# -----------------------------------------------------------------------------
+# Console UI (B10)
+# -----------------------------------------------------------------------------
+ui/node_modules/
+ui/dist/

@@ -47,6 +47,42 @@ from contracts.approval import (
     ApprovalStatusEnum,
     validate_approval_governance,
 )
+from contracts.tools import (
+    OperationSpec,
+    ToolContractError,
+    ToolSpec,
+)
+from contracts.adapters import (
+    ADAPTER_SCHEMAS,
+    AdapterInput,
+    AdapterOutput,
+    export_json_schemas,
+    get_adapter_schemas,
+    validate_adapter_input,
+    validate_adapter_output,
+)
+from contracts.execution import (
+    REDACTED,
+    Evidence,
+    EvidenceKindEnum,
+    InvocationOutcomeEnum,
+    StepExecutionResult,
+    StepStatusEnum,
+    ToolInvocation,
+    compute_idempotency_key,
+    find_unredacted_secrets,
+)
+from contracts.discovery import (
+    DiscoveryReport,
+    ResourceLease,
+    StepDiscovery,
+    TargetStatusEnum,
+)
+from contracts.verification import (
+    VerificationMethodEnum,
+    VerificationResult,
+    VerificationStatusEnum,
+)
 
 __version__ = "1.0.0"
 
@@ -89,4 +125,35 @@ __all__ = [
     "ApprovalRequest",
     "ApprovalStatusEnum",
     "validate_approval_governance",
+    # Tools
+    "OperationSpec",
+    "ToolContractError",
+    "ToolSpec",
+    # Adapters
+    "ADAPTER_SCHEMAS",
+    "AdapterInput",
+    "AdapterOutput",
+    "export_json_schemas",
+    "get_adapter_schemas",
+    "validate_adapter_input",
+    "validate_adapter_output",
+    # Execution
+    "REDACTED",
+    "Evidence",
+    "EvidenceKindEnum",
+    "InvocationOutcomeEnum",
+    "StepExecutionResult",
+    "StepStatusEnum",
+    "ToolInvocation",
+    # Discovery
+    "DiscoveryReport",
+    "ResourceLease",
+    "StepDiscovery",
+    "TargetStatusEnum",
+    "compute_idempotency_key",
+    "find_unredacted_secrets",
+    # Verification
+    "VerificationMethodEnum",
+    "VerificationResult",
+    "VerificationStatusEnum",
 ]

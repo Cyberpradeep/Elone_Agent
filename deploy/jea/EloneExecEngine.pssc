@@ -1,0 +1,16 @@
+@{
+    # JEA session configuration for the SOP Execution Engine (test lab only).
+    # Register on each test-lab host with:
+    #   Register-PSSessionConfiguration -Name <WINRM_JEA_CONFIGURATION_NAME> -Path .\EloneExecEngine.pssc -Force
+    SchemaVersion       = '2.0.0.0'
+    GUID                = '3d9b6c41-8e2a-4c7f-b1d0-5f4e9a2c7b13'
+    Description         = 'SOP Execution Engine restricted endpoint'
+    SessionType         = 'RestrictedRemoteServer'   # NoLanguage mode, no providers, no scripts
+    RunAsVirtualAccount = $true                      # Temporary local admin, discarded after the session
+    TranscriptDirectory = 'C:\ProgramData\EloneJEA\Transcripts'
+
+    # Replace <DOMAIN>\<GROUP> with the AD group that holds the engine's service account.
+    RoleDefinitions = @{
+        '<DOMAIN>\<GROUP>' = @{ RoleCapabilities = 'EloneExecOps' }
+    }
+}

@@ -25,6 +25,7 @@ class AuditEventTypeEnum(str, Enum):
     STEP_STARTED = "STEP_STARTED"
     TOOL_INVOKED = "TOOL_INVOKED"
     STEP_VERIFIED = "STEP_VERIFIED"
+    STEP_FINISHED = "STEP_FINISHED"  # Executor's final result for a step, including blocked steps
     RUN_COMPLETED = "RUN_COMPLETED"
     RUN_STOPPED = "RUN_STOPPED"
 

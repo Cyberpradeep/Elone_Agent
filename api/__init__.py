@@ -7,10 +7,14 @@ from fastapi import APIRouter, FastAPI
 from api.auth import AuthenticatedUser, create_access_token, get_current_user
 from api.routes_plans import GLOBAL_PLAN_REGISTRY, router as plans_router
 from api.routes_approvals import GLOBAL_APPROVAL_MANAGER, router as approvals_router
+from api.routes_events import router as events_router
+from api.routes_console import router as console_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(plans_router)
 api_v1_router.include_router(approvals_router)
+api_v1_router.include_router(events_router)
+api_v1_router.include_router(console_router)
 
 
 def create_api_app() -> FastAPI:

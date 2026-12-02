@@ -45,7 +45,7 @@ def run_remote_command(
     timeout_seconds: int = 90,
     elevated: bool = False,
 ) -> Dict[str, Any]:
-    """Executes a shell command deterministically on a target machine.
+    """Executes a shell comman';0d deterministically on a target machine.
 
     Dynamically resolves local vs remote machine using socket DNS, COMPUTERNAME, and local IP.
     If target matches local machine, uses direct local subprocess execution (0 network overhead).

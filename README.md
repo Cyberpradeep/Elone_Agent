@@ -214,11 +214,20 @@ HF_MODEL_NAME=sentence-transformers/all-MiniLM-L6-v2
 CHUNK_SIZE=400
 CHUNK_OVERLAP=60
 
+# External knowledge base (the configured directory must contain the sops folder)
+ELONE_KB_DIR=D:\Projects\Elone-11\knowledge_base
+
 # Observability & Tracing (Optional)
 LANGCHAIN_TRACING_V2=true
 LANGCHAIN_API_KEY=your_langchain_api_key
 LANGCHAIN_PROJECT=Elone_L1_Support_Agent
 ```
+
+The project reads and ingests SOPs from
+`D:\Projects\Elone-11\knowledge_base\sops` using the `ELONE_KB_DIR` setting
+above. Copy `.env.example` to `.env` or add this setting to your existing
+`.env`. The configured directory is the knowledge base root, not the `sops`
+subdirectory.
 
 ---
 
