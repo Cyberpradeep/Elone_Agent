@@ -1,0 +1,390 @@
+"""Unified Cross-Track Engine Runtime (PR-17).
+
+Wires Track A governance, planning, policy, autonomy, and approvals with Track B
+discovery, locks, execution, verification, audit, evidence, and reporting into one
+fail-closed runtime without modifying Track B internals.
+"""
+
+import re, uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from pydantic import BaseModel, ConfigDict, Field
+
+from agents.a1_understanding.intake import IntakeResult, intake_ticket
+from agents.a2_planning.bindings import BindingRegistry
+from agents.a2_planning.planner import DeterministicPlanner
+from agents.a3_discovery.cmdb import Cmdb, synthetic_pilot_cmdb
+from agents.a3_discovery.discovery import ToolDiscovery
+from agents.a3_discovery.locks import InMemoryLockManager
+from agents.a4_policy.advisory import SafeLLMAdvisoryClient
+from agents.a4_policy.engine import PlanPolicyEvaluation, PolicyEngine
+from agents.a5_execution.executor import StepContext, StepExecutor
+from agents.a6_verification import RunSummarizer, RunSummary, StepVerifier, decide_final_status
+from api.console_services import IssueBoard, IssueSummary
+from api.routes_plans import GLOBAL_PLAN_REGISTRY
+from approvals.engine import ApprovalManager
+from audit import AuditDatabase, EvidenceStore, ReportGenerator, RunReport, SqliteAuditStore, store_run_evidence
+from autonomy.modes import ModeRouter
+from autonomy.scorecard import AutonomyScorecard
+from cache import KnowledgeCache, PlanCache
+from contracts.approval import ApprovalRequest
+from contracts.audit import AuditEventTypeEnum
+from contracts.discovery import DiscoveryReport
+from contracts.execution import StepExecutionResult, StepStatusEnum
+from contracts.issue import IssuePriorityEnum, IssueSourceEnum
+from contracts.plan import ExecutionPlan
+from contracts.policy import EnvironmentEnum, RiskLevelEnum
+from contracts.sop import SOPReference, SignedSOPPayload
+from contracts.state import EngineStateEnum
+from contracts.verification import FinalStatusEnum, RunOutcome, StepVerification
+from hub_client.client import check_sop_clearance_or_raise, scan_sop_payload_secrets_or_raise
+from hub_client.crypto import verify_canonical_signature_or_raise
+from hub_client.mock_hub import MockHubService
+from orchestrator.kill_switch import GLOBAL_KILL_SWITCH, KillSwitch
+from orchestrator.lifecycle import GLOBAL_PAUSE_CONTROLLER, PauseController
+from orchestrator.pre_step_guard import verify_pre_step_guard
+from orchestrator.state_graph import ExecutionModeEnum
+from tools.adapters.mock import build_mock_registry
+from tools.registry.registry import ToolRegistry
+
+_HOSTNAME_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b")
+_PRIORITY_SHORT = {IssuePriorityEnum.P1_CRITICAL: "P1", IssuePriorityEnum.P2_HIGH: "P2", IssuePriorityEnum.P3_MEDIUM: "P3", IssuePriorityEnum.P4_LOW: "P4"}
+_TERMINAL_STEP_FAILURES = {StepStatusEnum.FAILED, StepStatusEnum.BLOCKED, StepStatusEnum.STOPPED, StepStatusEnum.OUTCOME_UNKNOWN}
+_OUTCOME_TO_STATE = {
+    FinalStatusEnum.SUCCESS: EngineStateEnum.COMPLETED, FinalStatusEnum.FAILED: EngineStateEnum.NEEDS_HUMAN,
+    FinalStatusEnum.NEEDS_HUMAN_INTERVENTION: EngineStateEnum.NEEDS_HUMAN,
+    FinalStatusEnum.BLOCKED: EngineStateEnum.STOPPED_SECURITY_BLOCKED, FinalStatusEnum.STOPPED: EngineStateEnum.STOPPED_KILL_SWITCH,
+}
+
+
+class _MockHubClientAdapter:
+    """Adapts MockHubService to the strict HubClient verification contract."""
+
+    def __init__(self, service: MockHubService):
+        self._svc = service
+
+    def list_published_sops(self, tenant_id: str) -> List[SOPReference]:
+        return [
+            SOPReference(
+                sop_id=i["sop_id"], version=i["version"], canonical_hash=i["canonical_hash"],
+                title=i["title"], classification=i["classification"], tenant_id=tenant_id,
+            )
+            for i in self._svc.list_sops(status="published", tenant_id=tenant_id)
+        ]
+
+    def get_sop_by_id(self, sop_id: str, tenant_id: str, requester_clearance: Optional[int] = None) -> SignedSOPPayload:
+        matches = [s for s in self._svc.list_sops(status="published", tenant_id=tenant_id) if s["sop_id"] == sop_id]
+        if not matches:
+            raise KeyError(f"SOP '{sop_id}' not found for tenant '{tenant_id}'")
+        payload = self._svc.get_sop_version(sop_id, matches[0]["version"])
+        if payload.sop.tenant_id != tenant_id:
+            raise PermissionError(f"Cross-tenant access denied for '{sop_id}'")
+        pub_key = self._svc.get_signing_keys()["keys"][0]["public_key_hex"]
+        verify_canonical_signature_or_raise(pub_key, payload.ed25519_signature, payload.body_json, context=f"SOP {sop_id}")
+        scan_sop_payload_secrets_or_raise(sop_id, payload.body_json)
+        if requester_clearance is not None:
+            check_sop_clearance_or_raise(payload.sop.classification, requester_clearance)
+        return payload
+
+    def get_sop_status(self, sop_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._svc.get_sop_status(sop_id)
+
+
+class EngineRunResult(BaseModel):
+    """Structured result returned after running or advancing a ticket through EngineRuntime."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    run_id: str
+    issue_id: str
+    tenant_id: str
+    workflow_state: EngineStateEnum
+    effective_mode: ExecutionModeEnum
+    environment: EnvironmentEnum
+    plan: Optional[ExecutionPlan] = None
+    discovery: Optional[DiscoveryReport] = None
+    policy: Optional[PlanPolicyEvaluation] = None
+    approval_request: Optional[ApprovalRequest] = None
+    step_results: List[StepExecutionResult] = Field(default_factory=list)
+    verifications: List[StepVerification] = Field(default_factory=list)
+    outcome: Optional[RunOutcome] = None
+    summary: Optional[RunSummary] = None
+    report: Optional[RunReport] = None
+    blocked_reason: Optional[str] = None
+
+
+@dataclass
+class _RunContext:
+    run_id: str
+    issue_id: str
+    tenant_id: str
+    effective_mode: ExecutionModeEnum
+    environment: EnvironmentEnum
+    sop: SignedSOPPayload
+    plan: ExecutionPlan
+    discovery: DiscoveryReport
+    policy: PlanPolicyEvaluation
+    approval_request: Optional[ApprovalRequest] = None
+    step_results: List[StepExecutionResult] = field(default_factory=list)
+    verifications: List[StepVerification] = field(default_factory=list)
+    completed_steps: int = 0
+
+
+class EngineRuntime:
+    """Single-process runtime connecting Track A governance with Track B execution and audit."""
+
+    def __init__(
+        self, *,
+        hub_service: Optional[MockHubService] = None, hub_client: Optional[Any] = None,
+        registry: Optional[ToolRegistry] = None, cmdb: Optional[Cmdb] = None,
+        locks: Optional[InMemoryLockManager] = None, db: Optional[AuditDatabase] = None,
+        audit_store: Optional[SqliteAuditStore] = None, evidence_store: Optional[EvidenceStore] = None,
+        issues: Optional[IssueBoard] = None, binding_registry: Optional[BindingRegistry] = None,
+        approval_manager: Optional[ApprovalManager] = None, scorecard: Optional[AutonomyScorecard] = None,
+        mode_router: Optional[ModeRouter] = None, policy_engine: Optional[PolicyEngine] = None,
+        advisory_client: Optional[SafeLLMAdvisoryClient] = None, knowledge_cache: Optional[KnowledgeCache] = None,
+        plan_cache: Optional[PlanCache] = None, kill_switch: Optional[KillSwitch] = None,
+        pause_controller: Optional[PauseController] = None, summarizer: Optional[RunSummarizer] = None,
+        sleep: Callable[[float], None] = lambda _: None, call_timeout_seconds: Optional[float] = 1.0,
+    ):
+        self.mock_hub = hub_service or MockHubService()
+        self.hub_client = hub_client or _MockHubClientAdapter(self.mock_hub)
+        self.registry = registry if registry is not None else build_mock_registry(hang_seconds=0.05)[0]
+        self._explicit_cmdb, self._cmdb_cache = cmdb, {}
+        self.locks = locks or InMemoryLockManager()
+        self.db = db or AuditDatabase(":memory:")
+        self.audit_store = audit_store or SqliteAuditStore(self.db)
+        self.evidence_store = evidence_store or EvidenceStore(self.db)
+        self.issues = issues or IssueBoard()
+        self.knowledge_cache = knowledge_cache if knowledge_cache is not None else KnowledgeCache()
+        self.plan_cache = plan_cache if plan_cache is not None else PlanCache()
+        self.planner = DeterministicPlanner(registry=binding_registry, plan_cache=self.plan_cache)
+        self.policy_engine, self.advisory_client = policy_engine or PolicyEngine(), advisory_client
+        self.approval_manager = approval_manager or ApprovalManager()
+        self.scorecard = scorecard or AutonomyScorecard()
+        self.mode_router = mode_router or ModeRouter(self.scorecard)
+        self.kill_switch = kill_switch or GLOBAL_KILL_SWITCH
+        self.pause_controller = pause_controller or GLOBAL_PAUSE_CONTROLLER
+        self.executor = StepExecutor(
+            self.registry, self.locks, self.audit_store,
+            kill_switch=self.kill_switch, sleep=sleep, call_timeout_seconds=call_timeout_seconds,
+        )
+        self.verifier = StepVerifier(self.registry, self.audit_store, sleep=sleep, call_timeout_seconds=call_timeout_seconds)
+        self.summarizer = summarizer or RunSummarizer(None)
+        self.report_generator = ReportGenerator(self.audit_store, self.evidence_store)
+        self._runs: Dict[Tuple[str, str], _RunContext] = {}
+
+    def _cmdb_for(self, tenant_id: str) -> Cmdb:
+        if self._explicit_cmdb is not None:
+            return self._explicit_cmdb
+        return self._cmdb_cache.setdefault(tenant_id, synthetic_pilot_cmdb(tenant_id))
+
+    def _discovery_for(self, tenant_id: str) -> ToolDiscovery:
+        return ToolDiscovery(self.registry, self._cmdb_for(tenant_id), self.locks)
+
+    def _audit(self, event_type: AuditEventTypeEnum, issue_id: str, tenant_id: str, actor: str, payload: Dict[str, Any]) -> None:
+        self.audit_store.record(event_type, issue_id, tenant_id, actor, payload)
+
+    def _is_killed(self, tenant_id: str, issue_id: str) -> bool:
+        return self.kill_switch.is_global_engaged() or self.kill_switch.is_thread_stopped(issue_id) or self.kill_switch.is_thread_stopped(f"{tenant_id}:{issue_id}")
+
+    def _is_paused(self, tenant_id: str, issue_id: str) -> bool:
+        return self.pause_controller.is_paused(f"{tenant_id}:{issue_id}") or self.pause_controller.is_paused(issue_id)
+
+    def _resolve_issue_hostname(self, intake: IntakeResult, raw_text: str, tenant_id: str) -> Any:
+        issue = intake.issue
+        if issue.entities.get("hostname"):
+            return issue
+        cmdb = self._cmdb_for(tenant_id)
+        for token in _HOSTNAME_TOKEN_RE.findall(raw_text or ""):
+            rec = cmdb.lookup(token, tenant_id)
+            if rec is not None:
+                return issue.model_copy(update={"entities": {**issue.entities, "hostname": rec.hostname}})
+        return issue
+
+    @staticmethod
+    def _ctx_result(ctx: _RunContext, state: EngineStateEnum, blocked_reason: Optional[str] = None) -> EngineRunResult:
+        return EngineRunResult(
+            run_id=ctx.run_id, issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, workflow_state=state,
+            effective_mode=ctx.effective_mode, environment=ctx.environment, plan=ctx.plan,
+            discovery=ctx.discovery, policy=ctx.policy, approval_request=ctx.approval_request,
+            step_results=list(ctx.step_results), verifications=list(ctx.verifications), blocked_reason=blocked_reason,
+        )
+
+    def _finalize(
+        self, *,
+        run_id: str, issue_id: str, tenant_id: str, effective_mode: ExecutionModeEnum,
+        environment: EnvironmentEnum, plan: Optional[ExecutionPlan],
+        discovery: Optional[DiscoveryReport] = None, policy: Optional[PlanPolicyEvaluation] = None,
+        approval_request: Optional[ApprovalRequest] = None, results: Optional[List[StepExecutionResult]] = None,
+        verifications: Optional[List[StepVerification]] = None, blocked_reason: Optional[str] = None,
+        override_state: Optional[EngineStateEnum] = None, record_scorecard: bool = False, sop_id: Optional[str] = None,
+    ) -> EngineRunResult:
+        res_list, ver_list = results or [], verifications or []
+        store_run_evidence(self.evidence_store, res_list, ver_list)
+        outcome = decide_final_status(issue_id, tenant_id, plan, res_list, ver_list, blocked_reason=blocked_reason)
+        if record_scorecard and sop_id:
+            self.scorecard.record_run(sop_id, success=(outcome.final_status == FinalStatusEnum.SUCCESS), mode=effective_mode, reason=blocked_reason, environment=environment)
+        ev = AuditEventTypeEnum.RUN_COMPLETED if outcome.final_status == FinalStatusEnum.SUCCESS else AuditEventTypeEnum.RUN_STOPPED
+        self._audit(ev, issue_id, tenant_id, "engine_runtime", {"final_status": outcome.final_status.value, "reasons": list(outcome.reasons)})
+        summary = self.summarizer.summarize(outcome, plan, res_list, ver_list)
+        report = self.report_generator.build(outcome, plan, res_list, ver_list, summary.text, summary.generated_by)
+        state = override_state or _OUTCOME_TO_STATE.get(outcome.final_status, EngineStateEnum.NEEDS_HUMAN)
+        self.issues.set_outcome(outcome, state=state.value)
+        return EngineRunResult(
+            run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, workflow_state=state,
+            effective_mode=effective_mode, environment=environment, plan=plan, discovery=discovery,
+            policy=policy, approval_request=approval_request, step_results=res_list,
+            verifications=ver_list, outcome=outcome, summary=summary, report=report, blocked_reason=blocked_reason,
+        )
+
+    def _finalize_ctx(self, ctx: _RunContext, **kw: Any) -> EngineRunResult:
+        return self._finalize(
+            run_id=ctx.run_id, issue_id=ctx.issue_id, tenant_id=ctx.tenant_id,
+            effective_mode=ctx.effective_mode, environment=ctx.environment, plan=ctx.plan,
+            discovery=ctx.discovery, policy=ctx.policy, approval_request=ctx.approval_request,
+            results=list(ctx.step_results), verifications=list(ctx.verifications), sop_id=ctx.sop.sop.sop_id, **kw,
+        )
+
+    def _abort_pre_plan(self, run_id: str, issue_id: str, tenant_id: str, mode: ExecutionModeEnum, reason: str, state: EngineStateEnum) -> EngineRunResult:
+        return self._finalize(run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, effective_mode=mode, environment=EnvironmentEnum.DEV, plan=None, blocked_reason=reason, override_state=state)
+
+    def start_run(
+        self, *,
+        issue_id: str, tenant_id: str, raw_text: str,
+        priority: IssuePriorityEnum = IssuePriorityEnum.P3_MEDIUM,
+        source: IssueSourceEnum = IssueSourceEnum.MANUAL, customer_email: Optional[str] = None,
+        requested_mode: ExecutionModeEnum = ExecutionModeEnum.SUPERVISED,
+        requester_id: str = "system_intake", requester_clearance: Optional[int] = None,
+        cmdb_context: Optional[Dict[str, Any]] = None,
+    ) -> EngineRunResult:
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        self.issues.upsert(IssueSummary(
+            issue_id=issue_id, tenant_id=tenant_id, title=(raw_text or issue_id)[:120],
+            priority=_PRIORITY_SHORT[priority], state=EngineStateEnum.RECEIVED.value,
+        ))
+        self._audit(AuditEventTypeEnum.ISSUE_RECEIVED, issue_id, tenant_id, "a1_intake", {"source": source.value})
+        if self._is_killed(tenant_id, issue_id):
+            return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, "KILL_SWITCH_ENGAGED", EngineStateEnum.STOPPED_KILL_SWITCH)
+
+        try:
+            intake = intake_ticket(
+                raw_text=raw_text, tenant_id=tenant_id, issue_id=issue_id, customer_email=customer_email,
+                source=source, priority=priority, knowledge_cache=self.knowledge_cache, hub_client=self.hub_client,
+            )
+        except Exception as exc:
+            return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, f"INTAKE_FAILED: {exc}", EngineStateEnum.STOPPED_SECURITY_BLOCKED)
+
+        if intake.prompt_injection_detected or intake.matched_sop is None:
+            st = EngineStateEnum.STOPPED_SECURITY_BLOCKED if intake.prompt_injection_detected else EngineStateEnum.NEEDS_HUMAN
+            return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, intake.status_reason, st)
+
+        try:
+            signed_sop = self.hub_client.get_sop_by_id(intake.matched_sop.sop_id, tenant_id, requester_clearance=requester_clearance)
+            issue = self._resolve_issue_hostname(intake, raw_text, tenant_id)
+            plan = self.planner.build_plan(issue, signed_sop, cmdb_context=cmdb_context)
+        except Exception as exc:
+            return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, f"PLAN_OR_HUB_BLOCKED: {exc}", EngineStateEnum.STOPPED_SECURITY_BLOCKED)
+
+        self.issues.update(tenant_id, issue_id, sop_id=signed_sop.sop.sop_id, steps_total=len(plan.steps), state=EngineStateEnum.PLANNED.value)
+        self._audit(AuditEventTypeEnum.PLAN_GENERATED, issue_id, tenant_id, "a2_planner", {
+            "sop_id": signed_sop.sop.sop_id, "version": signed_sop.sop.version, "plan_hash": plan.plan_hash,
+        })
+
+        discovery = self._discovery_for(tenant_id).discover(plan, tenant_id)
+        env = discovery.target_environment or EnvironmentEnum.DEV
+        advisories = self.advisory_client.get_advisories(plan).advisories if self.advisory_client else None
+        policy = self.policy_engine.evaluate_plan(plan, env, llm_advisories=advisories)
+        eval_plan = policy.evaluated_plan
+        GLOBAL_PLAN_REGISTRY.register_plan(issue_id, eval_plan, tenant_id, requester_id)
+        self.issues.update(tenant_id, issue_id, state=EngineStateEnum.POLICY_EVALUATED.value)
+        self._audit(AuditEventTypeEnum.POLICY_EVALUATED, issue_id, tenant_id, "a4_policy", {
+            "environment": env.value, "overall_risk": int(policy.overall_risk),
+            "requires_human_approval": policy.requires_human_approval, "required_approver_count": policy.required_approver_count,
+        })
+
+        eff_mode, _ = self.mode_router.resolve_mode(signed_sop.sop.sop_id, requested_mode, env)
+        ctx = _RunContext(run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, effective_mode=eff_mode,
+                          environment=env, sop=signed_sop, plan=eval_plan, discovery=discovery, policy=policy)
+        self._runs[(tenant_id, issue_id)] = ctx
+
+        if eff_mode == ExecutionModeEnum.SHADOW:
+            return self._finalize_ctx(ctx, blocked_reason="SHADOW_MODE_DRY_RUN_COMPLETE", override_state=EngineStateEnum.COMPLETED)
+        if policy.requires_human_approval or eff_mode == ExecutionModeEnum.SUPERVISED:
+            req = self.approval_manager.create_request(eval_plan, requester_id=requester_id, required_clearance=signed_sop.sop.classification.value)
+            ctx.approval_request = req
+            self.issues.update(tenant_id, issue_id, state=EngineStateEnum.AWAITING_APPROVAL.value)
+            self._audit(AuditEventTypeEnum.APPROVAL_REQUESTED, issue_id, tenant_id, requester_id, {
+                "request_id": req.request_id, "plan_hash": eval_plan.plan_hash,
+                "required_approvers": policy.required_approver_count, "risk_level": int(req.risk_level),
+            })
+            return self._ctx_result(ctx, EngineStateEnum.AWAITING_APPROVAL)
+        return self._execute_and_finalize(ctx)
+
+    def approve_and_resume(
+        self, issue_id: str, tenant_id: str, *, approver_id: str, approver_roles: List[str], approver_clearance: str = "RESTRICTED",
+    ) -> EngineRunResult:
+        ctx = self._runs[(tenant_id, issue_id)]
+        if ctx.approval_request is None:
+            raise ValueError(f"No pending approval request for {tenant_id}/{issue_id}")
+        self.approval_manager.submit_approval(
+            ctx.approval_request.request_id, approver_id, approver_roles=approver_roles, approver_clearance=approver_clearance,
+        )
+        self._audit(AuditEventTypeEnum.APPROVAL_GRANTED, issue_id, tenant_id, approver_id, {
+            "request_id": ctx.approval_request.request_id, "roles": list(approver_roles), "plan_hash": ctx.plan.plan_hash,
+        })
+        if not self.approval_manager.is_execution_authorized(ctx.plan.plan_hash):
+            ctx.approval_request = self.approval_manager.get_request(ctx.approval_request.request_id)
+            return self._ctx_result(ctx, EngineStateEnum.AWAITING_APPROVAL)
+        return self._execute_and_finalize(ctx)
+
+    def reject_and_stop(self, issue_id: str, tenant_id: str, *, rejecter_id: str, reason: str) -> EngineRunResult:
+        ctx = self._runs[(tenant_id, issue_id)]
+        if ctx.approval_request is None:
+            raise ValueError(f"No pending approval request for {tenant_id}/{issue_id}")
+        self.approval_manager.reject_request(ctx.approval_request.request_id, rejecter_id, reason)
+        self._audit(AuditEventTypeEnum.APPROVAL_REJECTED, issue_id, tenant_id, rejecter_id, {"request_id": ctx.approval_request.request_id, "reason": reason})
+        return self._finalize_ctx(ctx, blocked_reason=f"APPROVAL_REJECTED: {reason}", override_state=EngineStateEnum.STOPPED_REJECTED)
+
+    def resume_paused(self, issue_id: str, tenant_id: str) -> EngineRunResult:
+        ctx = self._runs[(tenant_id, issue_id)]
+        self.pause_controller.resume(f"{tenant_id}:{issue_id}")
+        self.pause_controller.resume(issue_id)
+        return self._execute_and_finalize(ctx)
+
+    def _execute_and_finalize(self, ctx: _RunContext) -> EngineRunResult:
+        disc_agent = self._discovery_for(ctx.tenant_id)
+        ctx.discovery = disc_agent.discover(ctx.plan, ctx.tenant_id)
+        blocked_reason, override_state = None, None
+        self.issues.update(ctx.tenant_id, ctx.issue_id, state=EngineStateEnum.EXECUTING.value)
+        try:
+            leases = {l.resource_key: l for l in disc_agent.acquire_locks(ctx.discovery, ctx.run_id)}
+        except Exception as exc:
+            return self._finalize_ctx(ctx, blocked_reason=f"LOCK_ACQUISITION_FAILED: {exc}")
+
+        try:
+            for step, step_disc in zip(ctx.plan.steps[ctx.completed_steps:], ctx.discovery.steps[ctx.completed_steps:]):
+                if self._is_killed(ctx.tenant_id, ctx.issue_id):
+                    blocked_reason, override_state = "KILL_SWITCH_ENGAGED", EngineStateEnum.STOPPED_KILL_SWITCH
+                    break
+                if self._is_paused(ctx.tenant_id, ctx.issue_id):
+                    self.issues.update(ctx.tenant_id, ctx.issue_id, state="PAUSED")
+                    return self._ctx_result(ctx, EngineStateEnum.EXECUTING, blocked_reason="PAUSED_BY_OPERATOR")
+                if not step_disc.read_only or step.risk_level >= RiskLevelEnum.LEVEL_2_LOW_MUTATION:
+                    guard = verify_pre_step_guard(ctx.sop.sop.sop_id, ctx.sop.canonical_sha256, hub_service=self.hub_client)
+                    if not guard.passed:
+                        blocked_reason, override_state = f"PRE_STEP_GUARD_FAILED: {guard.reason}", EngineStateEnum.STOPPED_SECURITY_BLOCKED
+                        break
+                res = self.executor.execute_step(StepContext(
+                    issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, plan_hash=ctx.plan.plan_hash,
+                    run_id=ctx.run_id, step=step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
+                ))
+                ver = self.verifier.verify(ctx.plan, step, res)
+                ctx.step_results.append(res)
+                ctx.verifications.append(ver)
+                ctx.completed_steps += 1
+                self.issues.update(ctx.tenant_id, ctx.issue_id, steps_done=ctx.completed_steps)
+                if res.status in _TERMINAL_STEP_FAILURES:
+                    break
+        finally:
+            self.locks.release_all(ctx.run_id)
+        return self._finalize_ctx(ctx, blocked_reason=blocked_reason, override_state=override_state, record_scorecard=True)
