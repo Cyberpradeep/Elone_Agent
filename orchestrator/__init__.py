@@ -36,6 +36,10 @@ from orchestrator.budgets import (
     BudgetTracker,
     execute_with_timeout,
 )
+from orchestrator.runtime import (
+    EngineRuntime,
+    EngineRunResult,
+)
 
 __all__ = [
     "SqliteCheckpointer",
@@ -60,4 +64,6 @@ __all__ = [
     "RunBudget",
     "BudgetTracker",
     "execute_with_timeout",
+    "EngineRuntime",
+    "EngineRunResult",
 ]
