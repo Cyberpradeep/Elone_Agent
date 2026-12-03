@@ -16,6 +16,13 @@ from agents.a4_policy.engine import (
     PolicyEngine,
     PlanPolicyEvaluation,
 )
+from agents.a4_policy.advisory import (
+    AdvisoryResponsePayload,
+    AdvisoryResult,
+    LLMAdvisoryCircuitBreaker,
+    SafeLLMAdvisoryClient,
+    parse_llm_advisory_json,
+)
 
 __all__ = [
     "OperationRiskRule",
@@ -23,4 +30,9 @@ __all__ = [
     "get_operation_base_risk",
     "PolicyEngine",
     "PlanPolicyEvaluation",
+    "AdvisoryResponsePayload",
+    "AdvisoryResult",
+    "LLMAdvisoryCircuitBreaker",
+    "SafeLLMAdvisoryClient",
+    "parse_llm_advisory_json",
 ]

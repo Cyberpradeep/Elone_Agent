@@ -29,6 +29,7 @@ class IntakeResult(BaseModel):
     workflow_state: EngineStateEnum
     prompt_injection_detected: bool
     status_reason: str
+    catalog_cache_hit: bool = False
 
 
 def _extract_email(text: str) -> Optional[str]:
@@ -45,6 +46,8 @@ def intake_ticket(
     source: IssueSourceEnum = IssueSourceEnum.MANUAL,
     priority: IssuePriorityEnum = IssuePriorityEnum.P3_MEDIUM,
     catalog: Optional[List[SOPReference]] = None,
+    knowledge_cache: Optional[Any] = None,
+    hub_client: Optional[Any] = None,
 ) -> IntakeResult:
     """Ingest, sanitize, enrich with asset inventory, and match to SOP catalog."""
     # 1. Prompt Injection Scanning
@@ -76,7 +79,18 @@ def intake_ticket(
         entities=enriched_entities,
     )
 
-    # 6. SOP Catalog Matching & Confidence Gate (if catalog provided)
+    # 6. SOP Catalog Resolution (KnowledgeCache -> HubClient) & Confidence Gate
+    resolved_catalog = catalog
+    cache_hit = False
+    if resolved_catalog is None and knowledge_cache is not None:
+        cached_refs = knowledge_cache.get_catalog(tenant_id)
+        if cached_refs is not None:
+            resolved_catalog = cached_refs
+            cache_hit = True
+        elif hub_client is not None:
+            resolved_catalog = hub_client.list_published_sops(tenant_id)
+            knowledge_cache.put_catalog(tenant_id, resolved_catalog)
+
     matched_sop: Optional[SOPReference] = None
     confidence = 0.0
     workflow_state = EngineStateEnum.TRIAGED
@@ -85,8 +99,8 @@ def intake_ticket(
     if injection_detected:
         reason = f"Security Warning: Prompt injection pattern detected: {matched_patterns}. Body was fenced."
 
-    if catalog:
-        retrieval: RetrievalResult = match_sop_catalog(raw_text, catalog, tenant_id=tenant_id)
+    if resolved_catalog:
+        retrieval: RetrievalResult = match_sop_catalog(raw_text, resolved_catalog, tenant_id=tenant_id)
         matched_sop = retrieval.matched_sop
         confidence = retrieval.confidence
         reason = retrieval.status_reason
@@ -103,4 +117,5 @@ def intake_ticket(
         workflow_state=workflow_state,
         prompt_injection_detected=injection_detected,
         status_reason=reason,
+        catalog_cache_hit=cache_hit,
     )

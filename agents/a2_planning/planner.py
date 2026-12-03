@@ -37,8 +37,14 @@ def determine_base_step_risk(operation: str) -> RiskLevelEnum:
 class DeterministicPlanner:
     """Builds deterministic, canonically hashed ExecutionPlans from approved bindings."""
 
-    def __init__(self, registry: Optional[BindingRegistry] = None):
+    def __init__(
+        self,
+        registry: Optional[BindingRegistry] = None,
+        plan_cache: Optional[Any] = None,
+    ):
         self.registry = registry or BindingRegistry()
+        self.plan_cache = plan_cache
+        self.last_cache_hit: bool = False
 
     def build_plan(
         self,
@@ -56,6 +62,17 @@ class DeterministicPlanner:
         raw_steps: List[Dict[str, Any]] = sop.body_json.get("steps", [])
         if not raw_steps:
             raise ValueError(f"SOP '{sop.sop.sop_id}' contains zero execution steps")
+
+        self.last_cache_hit = False
+        cache_fp: Optional[str] = None
+        if self.plan_cache is not None:
+            cache_fp = self.plan_cache.inputs_fingerprint(
+                {"entities": issue.entities, "cmdb": cmdb_context or {}}
+            )
+            cached_plan = self.plan_cache.get_plan(issue.issue_id, sop.sop, cache_fp)
+            if cached_plan is not None:
+                self.last_cache_hit = True
+                return cached_plan
 
         execution_steps: List[ExecutionStep] = []
 
@@ -93,10 +110,14 @@ class DeterministicPlanner:
                 operation=binding.operation,
                 parameters=resolved_params,
                 risk_level=risk_level,
+                rollback_step=raw_step.get("rollback_step"),
                 timeout_seconds=raw_step.get("timeout_seconds", 30),
                 requires_approval=risk_level >= RiskLevelEnum.LEVEL_3_HIGH_MUTATION,
             )
             execution_steps.append(step)
+
+        if self.plan_cache is not None and cache_fp is not None:
+            self.plan_cache.put(sop.sop, cache_fp, execution_steps)
 
         # 5. Build ExecutionPlan with deterministic canonical plan_hash
         return ExecutionPlan.create(
