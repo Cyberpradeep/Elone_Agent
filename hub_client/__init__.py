@@ -25,10 +25,19 @@ from hub_client.client import (
     HubAuthorizationError,
     SOPNotFoundError,
     HubUnreachableError,
+    check_sop_clearance_or_raise,
+    scan_sop_payload_secrets_or_raise,
+    build_requests_mtls_transport,
 )
 from hub_client.mock_hub import (
     MockHubService,
     HubConnectionError,
+)
+from hub_client.webhooks import (
+    HubWebhookEvent,
+    HubWebhookReceiver,
+    WebhookVerificationError,
+    SUPPORTED_WEBHOOK_EVENTS,
 )
 
 __all__ = [
@@ -47,6 +56,13 @@ __all__ = [
     "HubAuthorizationError",
     "SOPNotFoundError",
     "HubUnreachableError",
+    "check_sop_clearance_or_raise",
+    "scan_sop_payload_secrets_or_raise",
+    "build_requests_mtls_transport",
     "MockHubService",
     "HubConnectionError",
+    "HubWebhookEvent",
+    "HubWebhookReceiver",
+    "WebhookVerificationError",
+    "SUPPORTED_WEBHOOK_EVENTS",
 ]

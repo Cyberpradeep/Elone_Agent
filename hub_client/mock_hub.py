@@ -7,6 +7,7 @@ for testing fail-closed behavior, signature validation, and outage handling.
 
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
+import uuid
 from contracts.canonical import compute_canonical_hash
 from contracts.sop import (
     SOPClassificationEnum,
@@ -35,6 +36,7 @@ class MockHubService:
         self._outage_mode: bool = False
         self._tamper_mode: bool = False
         self._sops: Dict[str, Dict[str, Any]] = {}
+        self._sop_requests: List[Dict[str, Any]] = []
         self._init_pilot_sops()
 
     def _init_pilot_sops(self) -> None:
@@ -205,5 +207,59 @@ class MockHubService:
             "version": item["ref"].version,
             "canonical_hash": item["canonical_sha256"],
             "status": item["status"].value,
+        }
+
+    def submit_sop_request(
+        self,
+        tenant_id: str,
+        issue_id: str,
+        title: str,
+        reason: str,
+        requester_id: str,
+    ) -> Dict[str, Any]:
+        """POST /api/v1/exec/sop-requests: create a draft request in the Hub review queue."""
+        if self._outage_mode:
+            raise HubConnectionError("Hub service unreachable (HTTP 503)")
+
+        req = {
+            "request_id": f"SOPREQ-{uuid.uuid4().hex[:8]}",
+            "tenant_id": tenant_id,
+            "issue_id": issue_id,
+            "title": title,
+            "reason": reason,
+            "requester_id": requester_id,
+            "status": "DRAFT_REVIEW_QUEUED",
+            "created_at": datetime.utcnow().isoformat(),
+        }
+        self._sop_requests.append(req)
+        return req
+
+    def emit_signed_webhook(
+        self,
+        event_type: str,
+        sop_id: str,
+        tenant_id: Optional[str] = None,
+        sent_at: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Emit an Ed25519-signed Hub webhook payload forsop lifecycle events."""
+        item = self._sops.get(sop_id)
+        resolved_tenant = tenant_id or (item["ref"].tenant_id if item else "tenant-northwind")
+        sop_version = item["ref"].version if item else None
+        ts = (sent_at or datetime.utcnow()).isoformat()
+        event_id = f"WH-{uuid.uuid4().hex[:8]}"
+
+        signed_body = {
+            "event_id": event_id,
+            "event_type": event_type,
+            "tenant_id": resolved_tenant,
+            "sop_id": sop_id,
+            "sop_version": sop_version,
+            "sent_at": ts,
+        }
+        signature = sign_canonical_payload(self._private_key_hex, signed_body)
+        return {
+            **signed_body,
+            "signature": signature,
+            "key_id": self.key_id,
         }
 
