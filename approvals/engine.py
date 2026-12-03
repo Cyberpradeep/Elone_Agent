@@ -41,6 +41,72 @@ class ApprovalNotFoundError(ApprovalError):
     pass
 
 
+class RoleLimitExceededError(ApprovalError):
+    """Raised when an approver's role is not permitted to approve the plan risk level."""
+    pass
+
+
+class InsufficientClearanceError(ApprovalError):
+    """Raised when an approver's clearance is below the request's required clearance."""
+    pass
+
+
+# Canonical dev-execution RoleLimits table (no junior_operator; aligned with dev-ingestion)
+ROLE_MAX_APPROVAL_RISK: Dict[str, int] = {
+    "requester": 0,
+    "viewer": 0,
+    "agent": 0,
+    "operator": 3,
+    "process_owner": 3,
+    "lead_operator": 4,
+    "security_reviewer": 4,
+    "security_architect": 4,  # Alias for security_reviewer
+    "admin": 4,
+}
+
+CLEARANCE_RANK_MAP: Dict[str, int] = {
+    "L0": 0,
+    "PUBLIC": 0,
+    "L1": 1,
+    "INTERNAL": 1,
+    "L2": 2,
+    "CONFIDENTIAL": 2,
+    "L3": 3,
+    "RESTRICTED": 3,
+}
+
+
+def validate_approver_role_limits(
+    approver_roles: List[str],
+    risk_level: int,
+    role_limits: Optional[Dict[str, int]] = None,
+) -> None:
+    """Enforce role-based approval ceilings; fail closed on unknown or blocked roles."""
+    limits = role_limits or ROLE_MAX_APPROVAL_RISK
+    normalized = [str(r).strip().lower() for r in approver_roles if str(r or "").strip()]
+    if not normalized:
+        raise RoleLimitExceededError("ROLE_LIMIT_EXCEEDED: Approver token has no valid roles.")
+    if "agent" in normalized:
+        raise RoleLimitExceededError("ROLE_LIMIT_EXCEEDED: Machine role 'agent' cannot approve human gates.")
+
+    max_allowed = max((limits.get(role, 0) for role in normalized), default=0)
+    if max_allowed < risk_level:
+        raise RoleLimitExceededError(
+            f"ROLE_LIMIT_EXCEEDED: Roles {normalized} max approval risk is Level {max_allowed}, "
+            f"cannot approve Level {risk_level}."
+        )
+
+
+def validate_approver_clearance(approver_clearance: str, required_clearance: str) -> None:
+    """Ensure approver clearance meets or exceeds required SOP/request clearance."""
+    req_rank = CLEARANCE_RANK_MAP.get(str(required_clearance).strip().upper(), 3)
+    user_rank = CLEARANCE_RANK_MAP.get(str(approver_clearance).strip().upper(), 0)
+    if user_rank < req_rank:
+        raise InsufficientClearanceError(
+            f"INSUFFICIENT_CLEARANCE: Approver clearance '{approver_clearance}' is below required '{required_clearance}'."
+        )
+
+
 class ApprovalManager:
     """Thread-safe lifecycle manager for enterprise execution approvals."""
 
@@ -91,6 +157,8 @@ class ApprovalManager:
         request_id: str,
         approver_id: str,
         current_time: Optional[datetime] = None,
+        approver_roles: Optional[List[str]] = None,
+        approver_clearance: Optional[str] = None,
     ) -> ApprovalRecord:
         """Submit an approval decision by an authorized operator.
 
@@ -124,6 +192,12 @@ class ApprovalManager:
                     f"SELF_APPROVAL_FORBIDDEN: Requester '{request.requester_id}' cannot approve their own "
                     f"execution plan for request '{request_id}' (Edge Case 29)"
                 )
+
+            # 2b. Role Limits & Clearance Checks (Module A8)
+            if approver_roles is not None:
+                validate_approver_role_limits(approver_roles, request.risk_level)
+            if approver_clearance is not None:
+                validate_approver_clearance(approver_clearance, request.required_clearance)
 
             # 3. Check for Duplicate Approver
             current_approvers = self._approver_lists[request_id]

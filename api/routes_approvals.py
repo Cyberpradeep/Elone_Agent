@@ -17,6 +17,8 @@ from approvals.engine import (
     ApprovalError,
     ApprovalExpiredError,
     ApprovalManager,
+    InsufficientClearanceError,
+    RoleLimitExceededError,
     SelfApprovalForbiddenError,
 )
 from contracts.plan import ExecutionPlan
@@ -87,6 +89,7 @@ async def approve_execution_plan(
         record = GLOBAL_APPROVAL_MANAGER.submit_approval(
             request_id=req.request_id,
             approver_id=current_user.user_id,
+            approver_roles=current_user.roles,
         )
         return {
             "issue_id": issue_id,
@@ -99,6 +102,8 @@ async def approve_execution_plan(
             status_code=403,
             detail=f"SELF_APPROVAL_FORBIDDEN: Requester '{req.requester_id}' cannot approve their own plan",
         )
+    except (RoleLimitExceededError, InsufficientClearanceError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except ApprovalExpiredError:
         raise HTTPException(
             status_code=410,

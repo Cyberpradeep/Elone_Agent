@@ -12,10 +12,20 @@ from approvals.engine import (
     SelfApprovalForbiddenError,
     ApprovalExpiredError,
     ApprovalNotFoundError,
+    RoleLimitExceededError,
+    InsufficientClearanceError,
+    ROLE_MAX_APPROVAL_RISK,
+    validate_approver_role_limits,
+    validate_approver_clearance,
 )
 from approvals.expiration import (
     ApprovalExpirationReaper,
     is_request_expired,
+)
+from approvals.invalidation import (
+    ApprovalEscalator,
+    invalidate_on_change,
+    invalidate_requests_for_plan,
 )
 
 __all__ = [
@@ -24,6 +34,14 @@ __all__ = [
     "SelfApprovalForbiddenError",
     "ApprovalExpiredError",
     "ApprovalNotFoundError",
+    "RoleLimitExceededError",
+    "InsufficientClearanceError",
+    "ROLE_MAX_APPROVAL_RISK",
+    "validate_approver_role_limits",
+    "validate_approver_clearance",
     "ApprovalExpirationReaper",
     "is_request_expired",
+    "ApprovalEscalator",
+    "invalidate_on_change",
+    "invalidate_requests_for_plan",
 ]
