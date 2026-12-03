@@ -4,6 +4,7 @@ import re
 import json
 from typing import Dict, List, Any, Optional, Tuple
 
+from hub_security.command_guard import validate_command_and_arguments
 from shared.schemas.platforms import (
     DETAILED_TOOL_SCHEMAS,
     find_platform_schema,
@@ -119,10 +120,14 @@ def validate_plan_faithfulness_and_linkage(
                 step["step_type"] = "tool_call"
                 step_type = "tool_call"
 
-        # Check command for command step_type
+        # Check command for command step_type (H4 AST command & argument guard)
         if step_type == "command":
             if not cmd:
                 errors.append(f"Layer 1 Error: Step {idx} has step_type='command' but command is empty.")
+            else:
+                cmd_ok, cmd_err = validate_command_and_arguments(str(cmd))
+                if not cmd_ok:
+                    errors.append(f"Layer 1 H4 Guard Error: Step {idx} command blocked ({cmd_err}).")
             if not step.get("shell"):
                 step["shell"] = "powershell"
 

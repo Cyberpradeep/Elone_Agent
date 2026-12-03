@@ -5,6 +5,8 @@ import re
 import yaml
 from typing import Dict, Any, Optional, Tuple
 
+from hub_security.immutability import check_sop_immutability
+from hub_security.sanitizer import escape_prompt_delimiters
 from okf_engine.loader import KB_DIR, SOPS_DIR
 from okf_engine.validator import validate_plan_faithfulness_and_linkage
 
@@ -18,14 +20,26 @@ def write_okf_playbook(
 ) -> str:
     """Renders and commits an OKF Playbook markdown file to knowledge_base/sops/{category}/{sop_id}.md."""
     frontmatter_dict = draft.get("frontmatter", draft)
-    category = (frontmatter_dict.get("category") or "other").lower().strip()
-    sop_id = frontmatter_dict.get("sop_id") or "SOP-DYN-001"
-    title = frontmatter_dict.get("title") or "Dynamic SOP Playbook"
+    raw_category = (frontmatter_dict.get("category") or "other").lower().strip()
+    raw_sop_id = frontmatter_dict.get("sop_id") or "SOP-DYN-001"
+    category = re.sub(r"[^a-z0-9_-]", "", raw_category) or "other"
+    sop_id = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_sop_id)) or "SOP-DYN-001"
+    title = escape_prompt_delimiters(str(frontmatter_dict.get("title") or "Dynamic SOP Playbook"))
     steps = frontmatter_dict.get("steps") or []
 
     cat_dir = os.path.join(SOPS_DIR, category)
     os.makedirs(cat_dir, exist_ok=True)
     sop_file_path = os.path.join(cat_dir, f"{sop_id}.md")
+
+    # N1 Immutability Guard: never overwrite an already PUBLISHED playbook
+    if os.path.exists(sop_file_path):
+        with open(sop_file_path, "r", encoding="utf-8") as existing_f:
+            existing_raw = existing_f.read()
+        parts = existing_raw.split("---", 2)
+        if len(parts) >= 3:
+            existing_fm = yaml.safe_load(parts[1]) or {}
+            if isinstance(existing_fm, dict):
+                check_sop_immutability(existing_fm, {"sop_id": sop_id, "steps": steps})
 
     # Clean frontmatter
     fm_export = {

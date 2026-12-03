@@ -8,11 +8,24 @@ Interacts with the Central SOP Governance Hub, enforcing:
 - Strict multi-tenant isolation via tenant context headers.
 """
 
+from datetime import datetime
+import json
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import requests
+
+from agents.a1_understanding.sanitizer import SECRET_PATTERNS
 from contracts.canonical import compute_canonical_hash
-from contracts.sop import SignedSOPPayload, SOPReference
+from contracts.sop import SOPClassificationEnum, SignedSOPPayload, SOPReference
 from hub_client.crypto import verify_canonical_signature_or_raise, CryptographicVerificationError
 from hub_client.token_manager import OAuth2TokenManager, TokenManagerError
+
+
+CLASSIFICATION_LEVELS: Dict[SOPClassificationEnum, int] = {
+    SOPClassificationEnum.INTERNAL: 1,
+    SOPClassificationEnum.CONFIDENTIAL: 2,
+    SOPClassificationEnum.RESTRICTED: 3,
+}
 
 
 class HubClientError(Exception):
@@ -44,6 +57,60 @@ class HubUnreachableError(HubClientError):
 TransportCallable = Callable[[str, str, Dict[str, str], Optional[Dict[str, Any]]], Tuple[int, Dict[str, Any]]]
 
 
+def build_requests_mtls_transport(
+    client_cert: Optional[Tuple[str, str]] = None,
+    ca_cert: Optional[str] = None,
+    timeout: float = 10.0,
+) -> TransportCallable:
+    """Create a real HTTPS/mTLS transport backed by requests."""
+
+    def _transport(
+        method: str,
+        url_path: str,
+        headers: Dict[str, str],
+        body: Optional[Dict[str, Any]],
+    ) -> Tuple[int, Dict[str, Any]]:
+        resp = requests.request(
+            method=method,
+            url=url_path,
+            headers=headers,
+            json=body,
+            cert=client_cert,
+            verify=ca_cert if ca_cert else True,
+            timeout=timeout,
+        )
+        try:
+            data = resp.json() if resp.content else {}
+        except ValueError:
+            data = {"raw": resp.text}
+        return resp.status_code, data
+
+    return _transport
+
+
+def check_sop_clearance_or_raise(
+    classification: SOPClassificationEnum,
+    requester_clearance: int,
+) -> None:
+    """Enforce Security Rule 3: requester clearance must meet or exceed SOP classification."""
+    required_level = CLASSIFICATION_LEVELS.get(classification, 3)
+    if requester_clearance < required_level:
+        raise HubAuthorizationError(
+            f"INSUFFICIENT_CLEARANCE: SOP classification '{classification.value}' "
+            f"(level {required_level}) exceeds requester clearance {requester_clearance}"
+        )
+
+
+def scan_sop_payload_secrets_or_raise(sop_id: str, body_json: Dict[str, Any]) -> None:
+    """Enforce Security Rule 8: engine runs its own secret scan on every fetched SOP."""
+    serialized = json.dumps(body_json, default=str)
+    for pattern, _ in SECRET_PATTERNS:
+        if re.search(pattern, serialized):
+            raise CryptographicVerificationError(
+                f"SECRET_EXPOSED_IN_SOP: SOP '{sop_id}' contains unredacted secret/credential pattern; failing closed."
+            )
+
+
 class HubClient:
     """Production Governance Hub Client with OAuth2 and mTLS capabilities."""
 
@@ -56,14 +123,22 @@ class HubClient:
         hub_public_key: Optional[str] = None,
         transport: Optional[TransportCallable] = None,
         timeout: float = 10.0,
+        audit_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.token_manager = token_manager or OAuth2TokenManager()
         self.client_cert = client_cert
         self.ca_cert = ca_cert
         self.hub_public_key = hub_public_key
-        self._transport = transport or self._default_mock_transport
+        if transport is not None:
+            self._transport = transport
+        elif client_cert is not None or ca_cert is not None:
+            self._transport = build_requests_mtls_transport(client_cert, ca_cert, timeout)
+        else:
+            self._transport = self._default_mock_transport
         self.timeout = timeout
+        self.audit_callback = audit_callback
+        self.fetch_audit_log: List[Dict[str, Any]] = []
 
     def _default_mock_transport(
         self, method: str, path: str, headers: Dict[str, str], body: Optional[Dict[str, Any]]
@@ -113,9 +188,13 @@ class HubClient:
             raise HubClientError(f"Hub request failed with status {status_code}: {response_data}")
 
     def get_sop_by_id(
-        self, sop_id: str, tenant_id: str, public_key_hex: Optional[str] = None
+        self,
+        sop_id: str,
+        tenant_id: str,
+        public_key_hex: Optional[str] = None,
+        requester_clearance: Optional[int] = None,
     ) -> SignedSOPPayload:
-        """Fetch signed SOP by ID, validating tenant boundary and Ed25519 signature."""
+        """Fetch signed SOP by ID, validating tenant, clearance, secret scan, and Ed25519 signature."""
         data = self._dispatch("GET", f"/api/v1/sops/{sop_id}", tenant_id=tenant_id)
 
         body_json = data.get("body_json") if "body_json" in data else data.get("payload")
@@ -137,12 +216,16 @@ class HubClient:
                 )
 
         verify_canonical_signature_or_raise(pubkey, sig, body_json, context=f"SOP '{sop_id}'")
-        
+
+        # Rule 8: Engine-side secret scan on every received SOP payload
+        scan_sop_payload_secrets_or_raise(sop_id, body_json)
+
+        canonical_sha256 = expected_hash or compute_canonical_hash(body_json)
         # Build validated SignedSOPPayload without extraneous transport metadata
         model_payload = {
             "sop": data.get("sop"),
             "body_json": body_json,
-            "canonical_sha256": expected_hash or compute_canonical_hash(body_json),
+            "canonical_sha256": canonical_sha256,
             "ed25519_signature": sig,
             "key_id": data.get("key_id", "hub-key-1"),
             "status": data.get("status", "PUBLISHED"),
@@ -150,7 +233,42 @@ class HubClient:
         if "signed_at" in data:
             model_payload["signed_at"] = data["signed_at"]
 
-        return SignedSOPPayload.model_validate(model_payload)
+        validated = SignedSOPPayload.model_validate(model_payload)
+
+        # Rule 3: Requester clearance >= SOP classification
+        if requester_clearance is not None:
+            check_sop_clearance_or_raise(validated.sop.classification, requester_clearance)
+
+        # Rule 9: Every SOP fetch is audited with SOP ID, version, and hash
+        audit_entry = {
+            "sop_id": validated.sop.sop_id,
+            "version": validated.sop.version,
+            "canonical_sha256": validated.canonical_sha256,
+            "tenant_id": tenant_id,
+            "fetched_at": datetime.utcnow().isoformat(),
+        }
+        self.fetch_audit_log.append(audit_entry)
+        if self.audit_callback is not None:
+            self.audit_callback(audit_entry)
+
+        return validated
+
+    def create_sop_request(
+        self,
+        tenant_id: str,
+        issue_id: str,
+        title: str,
+        reason: str,
+        requester_id: str,
+    ) -> Dict[str, Any]:
+        """POST /api/v1/exec/sop-requests: report a missing or improvement SOP draft request."""
+        body = {
+            "issue_id": issue_id,
+            "title": title,
+            "reason": reason,
+            "requester_id": requester_id,
+        }
+        return self._dispatch("POST", "/api/v1/exec/sop-requests", tenant_id=tenant_id, body=body)
 
     def get_sop_status(self, sop_id: str, tenant_id: Optional[str] = None) -> Dict[str, Any]:
         """Fetch real-time publication status of an SOP (used for Rule 5 pre-mutation checks)."""
