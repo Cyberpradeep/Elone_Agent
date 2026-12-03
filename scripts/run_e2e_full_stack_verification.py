@@ -280,13 +280,13 @@ def run_full_stack_e2e_verification() -> bool:
     approver_1 = AuthenticatedUser(
         user_id="lead_bob@acme.com",
         tenant_id=tenant_id,
-        roles=["lead_engineer"],
+        roles=["lead_operator"],
         clearance=4,
     )
     approver_2 = AuthenticatedUser(
         user_id="sec_carol@acme.com",
         tenant_id=tenant_id,
-        roles=["security_director"],
+        roles=["security_reviewer"],
         clearance=4,
     )
     token_1 = create_access_token(approver_1)

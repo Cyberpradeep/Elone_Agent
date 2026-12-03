@@ -9,6 +9,7 @@ Provides:
 from autonomy.scorecard import (
     AutonomyScorecard,
     AutonomyScorecardRecord,
+    PromotionDeniedError,
     QUALIFICATION_THRESHOLD,
 )
 from autonomy.modes import (
@@ -19,6 +20,7 @@ from autonomy.modes import (
 __all__ = [
     "AutonomyScorecard",
     "AutonomyScorecardRecord",
+    "PromotionDeniedError",
     "QUALIFICATION_THRESHOLD",
     "ModeRouter",
     "UnqualifiedAutonomyError",
