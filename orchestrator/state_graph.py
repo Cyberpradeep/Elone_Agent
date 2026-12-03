@@ -17,6 +17,7 @@ from contracts.plan import ExecutionStep
 from hub_security.sanitizer import sanitize_incoming_ticket, wrap_untrusted_data
 from orchestrator.stubs import MockExecutorWorker, MockVerifierWorker
 from orchestrator.kill_switch import GLOBAL_KILL_SWITCH
+from orchestrator.lifecycle import GLOBAL_PAUSE_CONTROLLER
 from orchestrator.pre_step_guard import verify_pre_step_guard
 from orchestrator.budgets import RunBudget, execute_with_timeout
 
@@ -45,6 +46,7 @@ class EngineState(TypedDict, total=False):
     replan_attempts: int
     security_blocked: bool
     kill_switch_engaged: bool
+    paused: bool
     tokens_used: int
     start_time: float
     error_message: Optional[str]
@@ -333,6 +335,16 @@ def needs_human_node(state: EngineState) -> Dict[str, Any]:
     return {"workflow_state": EngineStateEnum.NEEDS_HUMAN.value}
 
 
+def pause_node(state: EngineState) -> Dict[str, Any]:
+    """Safe-boundary pause checkpoint; clears paused flag once operator resumes."""
+    return {"paused": False}
+
+
+def _is_run_paused(state: EngineState) -> bool:
+    issue_id = state.get("issue_id", "")
+    return bool(state.get("paused", False)) or (bool(issue_id) and GLOBAL_PAUSE_CONTROLLER.is_paused(issue_id))
+
+
 # --- Conditional Routing Functions ---
 
 
@@ -370,14 +382,14 @@ def route_execution_by_mode(state: EngineState) -> str:
         has_mutation = any(step_risk_val(s) > 1 for s in steps)
         if has_mutation:
             return "approval"
-        return "execution"
+        return "pause" if _is_run_paused(state) else "execution"
 
     # Mode 3: Policy-Based Mode (L1-2 autonomous, L3-4 approval gated)
     if mode == ExecutionModeEnum.POLICY_BASED.value:
         has_high_risk = any(step_risk_val(s) >= 3 for s in steps)
         if has_high_risk:
             return "approval"
-        return "execution"
+        return "pause" if _is_run_paused(state) else "execution"
 
     return "approval"
 
@@ -386,7 +398,7 @@ def route_after_approval(state: EngineState) -> str:
     """Route after human approval pause."""
     status = state.get("approval_status")
     if status == "APPROVED":
-        return "execution"
+        return "pause" if _is_run_paused(state) else "execution"
     if status == "REJECTED":
         return "rejected"
     return "approval"
@@ -411,7 +423,7 @@ def route_after_verification(state: EngineState) -> str:
         return "end"
     if wf == EngineStateEnum.NEEDS_HUMAN.value:
         return "needs_human"
-    return "execution"
+    return "pause" if _is_run_paused(state) else "execution"
 
 
 def create_orchestrator_graph(
@@ -421,6 +433,7 @@ def create_orchestrator_graph(
     verifier: Optional[MockVerifierWorker] = None,
     hub_service: Optional[Any] = None,
     budget: Optional[RunBudget] = None,
+    interrupt_on_pause: bool = True,
 ):
     """Compile and return the authoritative LangGraph orchestrator state machine."""
     workflow = StateGraph(EngineState)
@@ -438,6 +451,7 @@ def create_orchestrator_graph(
     workflow.add_node("policy", policy_node)
     workflow.add_node("shadow", shadow_node)
     workflow.add_node("approval", approval_node)
+    workflow.add_node("pause", pause_node)
     workflow.add_node("execution", bound_execution_node)
     workflow.add_node("verification", bound_verification_node)
     workflow.add_node("security_blocked", security_blocked_node)
@@ -457,14 +471,17 @@ def create_orchestrator_graph(
     workflow.add_conditional_edges("policy", route_execution_by_mode, {
         "shadow": "shadow",
         "approval": "approval",
+        "pause": "pause",
         "execution": "execution",
     })
     workflow.add_edge("shadow", "verification")
     workflow.add_conditional_edges("approval", route_after_approval, {
+        "pause": "pause",
         "execution": "execution",
         "rejected": "rejected",
         "approval": "approval",
     })
+    workflow.add_edge("pause", "execution")
     workflow.add_conditional_edges("execution", route_after_execution, {
         "end": END,
         "verification": "verification",
@@ -472,13 +489,18 @@ def create_orchestrator_graph(
     workflow.add_conditional_edges("verification", route_after_verification, {
         "end": END,
         "needs_human": "needs_human",
+        "pause": "pause",
         "execution": "execution",
     })
     workflow.add_edge("security_blocked", END)
     workflow.add_edge("rejected", END)
     workflow.add_edge("needs_human", END)
 
-    interrupt_nodes = ["approval"] if interrupt_on_approval else []
+    interrupt_nodes = []
+    if interrupt_on_approval:
+        interrupt_nodes.append("approval")
+    if interrupt_on_pause:
+        interrupt_nodes.append("pause")
     return workflow.compile(
         checkpointer=checkpointer,
         interrupt_before=interrupt_nodes if interrupt_nodes else None,

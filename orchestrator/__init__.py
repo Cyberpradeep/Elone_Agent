@@ -23,6 +23,10 @@ from orchestrator.pre_step_guard import (
     verify_pre_step_guard,
 )
 from orchestrator.lifecycle import (
+    PauseController,
+    GLOBAL_PAUSE_CONTROLLER,
+    pause_execution,
+    resume_execution,
     reset_issue,
     cancel_execution,
     package_human_handover,
@@ -46,6 +50,10 @@ __all__ = [
     "GLOBAL_KILL_SWITCH",
     "PreStepGuardResult",
     "verify_pre_step_guard",
+    "PauseController",
+    "GLOBAL_PAUSE_CONTROLLER",
+    "pause_execution",
+    "resume_execution",
     "reset_issue",
     "cancel_execution",
     "package_human_handover",
