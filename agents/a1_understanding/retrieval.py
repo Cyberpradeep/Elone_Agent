@@ -25,6 +25,36 @@ GENERIC_TERMS: Set[str] = {
     "management", "fix", "issue", "problem", "ticket", "task", "job", "action", "run", "remediation",
 }
 
+_QUERY_SYNONYMS: Dict[str, Set[str]] = {
+    "printer": {"print"},
+    "printing": {"print"},
+    "spool": {"spooler"},
+    "spooling": {"spooler"},
+    "resolve": {"resolution"},
+    "resolving": {"resolution"},
+    "lookup": {"resolution"},
+    "lookups": {"resolution"},
+    "nxdomain": {"resolution"},
+    "mssql": {"sql", "database"},
+    "mssqlserver": {"sql", "database"},
+    "db": {"database"},
+    "prod": {"production"},
+    "daily": {"nightly"},
+    "scheduled": {"nightly"},
+    "fulldaily": {"nightly", "backup"},
+}
+
+
+def _expand_query_tokens(raw_tokens: Set[str]) -> Set[str]:
+    expanded = set(raw_tokens)
+    for tok in raw_tokens:
+        for part in re.split(r"[-_]", tok):
+            if len(part) >= 2:
+                expanded.add(part)
+                expanded.update(_QUERY_SYNONYMS.get(part, ()))
+        expanded.update(_QUERY_SYNONYMS.get(tok, ()))
+    return expanded - STOPWORDS
+
 
 class MatchCandidate(BaseModel):
     """Ranked SOP match candidate with computed similarity score."""
@@ -55,7 +85,7 @@ def compute_match_score(query_text: str, sop: SOPReference) -> float:
     if sop.sop_id.lower() in query_text.lower():
         return 1.0
 
-    query_tokens = _tokenize(query_text) - STOPWORDS
+    query_tokens = _expand_query_tokens(_tokenize(query_text))
     if not query_tokens:
         return 0.0
 
