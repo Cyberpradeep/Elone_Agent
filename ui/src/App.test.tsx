@@ -13,6 +13,28 @@ function fakeApi(issues = [issue(), issue({ issue_id: "INC-2045", title: "Backup
     auditEvents: vi.fn(async () => []),
     verifyChain: vi.fn(),
     monitor: vi.fn(async () => ({ agents: [], totals: { tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_complete: true, tool_calls: 0, retries: 0 } })),
+    getPlan: vi.fn(async () => ({
+      issue_id: "INC-2041",
+      sop: { sop_id: "SOP-WIN-014", version: "1.0.0", title: "Spooler", classification: "INTERNAL", canonical_hash: "a".repeat(64) },
+      steps: [{ step_number: 1, title: "Query Spooler", tool_name: "winrm_jea", operation: "get_service", parameters: { name: "Spooler" }, risk_level: 1, rollback_step: null, timeout_seconds: 30, requires_approval: false }],
+      plan_hash: "b".repeat(64),
+      created_at: "2026-12-04T00:00:00",
+    })),
+    getApprovals: vi.fn(async () => null),
+    approvePlan: vi.fn(async () => ({ is_authorized: true })),
+    rejectPlan: vi.fn(async () => ({ is_authorized: false })),
+    getReport: vi.fn(async () => null),
+    scorecards: vi.fn(async () => ({ qualification_threshold: 10, scorecards: [] })),
+    promoteAutonomy: vi.fn(async () => ({ status: "PROMOTED" })),
+    startRun: vi.fn(async () => ({})),
+    switchMode: vi.fn(async () => ({})),
+    pauseRun: vi.fn(async () => ({})),
+    resumeRun: vi.fn(async () => ({})),
+    cancelRun: vi.fn(async () => ({})),
+    requestHuman: vi.fn(async () => ({})),
+    resetRun: vi.fn(async () => ({})),
+    engageKillSwitch: vi.fn(async () => ({ engaged: true })),
+    disengageKillSwitch: vi.fn(async () => ({ engaged: false })),
     streamUrl: (id: string) => `/api/v1/events/stream?issue_id=${id}`,
     token: "aaa.bbb.ccc",
   } as unknown as Api;
@@ -39,10 +61,10 @@ describe("Console", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("marks Track A tabs as theirs", async () => {
+  it("renders Track A tabs dynamically in place of placeholder", async () => {
     render(<Console api={fakeApi()} onSignOut={() => undefined} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Execution plan" }));
-    expect(screen.getByText(/built by Track A/)).toBeInTheDocument();
+    expect(await screen.findByText(/winrm_jea\.get_service/)).toBeInTheDocument();
   });
 
   it("loads the Tools and Audit tabs on demand", async () => {
