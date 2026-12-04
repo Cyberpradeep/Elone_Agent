@@ -114,3 +114,88 @@ export interface MonitorData {
     retries: number;
   };
 }
+
+export interface ExecutionStep {
+  step_number: number;
+  title: string;
+  tool_name: string;
+  operation: string;
+  parameters: Record<string, unknown>;
+  risk_level: number;
+  rollback_step: Record<string, unknown> | null;
+  timeout_seconds: number;
+  requires_approval: boolean;
+}
+
+export interface ExecutionPlan {
+  issue_id: string;
+  sop: { sop_id: string; version: string; title: string; classification: string; canonical_hash: string };
+  steps: ExecutionStep[];
+  plan_hash: string;
+  created_at: string;
+}
+
+export interface ApprovalRequest {
+  request_id: string;
+  plan_hash: string;
+  step_numbers: number[];
+  risk_level: number;
+  requester_id: string;
+  required_clearance: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface ApprovalRecord {
+  request_id: string;
+  status: string;
+  approver_ids: string[];
+  rejection_reason: string | null;
+  decided_at: string | null;
+}
+
+export interface PlanApprovalsData {
+  issue_id: string;
+  plan_hash: string;
+  request: ApprovalRequest;
+  record: ApprovalRecord | null;
+  is_authorized: boolean;
+}
+
+export interface AutonomyScorecardRow {
+  sop_id: string;
+  environment: string;
+  consecutive_successes: number;
+  total_runs: number;
+  successful_runs: number;
+  failed_runs: number;
+  is_qualified: boolean;
+  is_promoted: boolean;
+  promotion_approvers: string[];
+  active_mode: string;
+}
+
+export interface ScorecardsData {
+  qualification_threshold: number;
+  scorecards: AutonomyScorecardRow[];
+}
+
+export interface RunReport {
+  issue_id: string;
+  tenant_id: string;
+  sop_id: string | null;
+  sop_version: string | null;
+  plan_hash: string | null;
+  final_status: string;
+  summary: string;
+  summary_source: string;
+  next_action: string;
+  escalate: boolean;
+  reasons: string[];
+  steps: { step_number: number; title: string; action: string; risk_level: number; status: string; attempts: number; verification: string; verification_summary: string | null; evidence: { evidence_id: string; kind: string }[] }[];
+  approvals: { event_type: string; actor: string; at: string; details: Record<string, unknown> }[];
+  audit_events: number;
+  audit_chain_valid: boolean;
+  audit_chain_problem: string | null;
+  evidence_complete: boolean;
+}

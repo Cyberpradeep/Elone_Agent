@@ -2,13 +2,16 @@ import { useCallback, useMemo, useState } from "react";
 import { createApi, type Api } from "./api/client";
 import { AgentMonitor } from "./components/AgentMonitor";
 import { AuditTab } from "./components/AuditTab";
+import { AutonomyTab } from "./components/AutonomyTab";
+import { ExecutionPlanTab } from "./components/ExecutionPlanTab";
 import { IssueList } from "./components/IssueList";
 import { LiveTerminal } from "./components/LiveTerminal";
 import { LoginGate } from "./components/LoginGate";
+import { ReportTab } from "./components/ReportTab";
 import { ResultPopup } from "./components/ResultPopup";
+import { RunControls } from "./components/RunControls";
 import { StateStrip } from "./components/StateStrip";
 import { ToolsTab } from "./components/ToolsTab";
-import { TrackAPanel } from "./components/TrackAPanel";
 import { useEventStream, usePolling } from "./hooks";
 
 const TOKEN_KEY = "elone.console.token";
@@ -76,9 +79,16 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
     3000,
     `audit-${issueId}-${tab}`,
   );
+  const plan = usePolling(tab === "plan" && issueId && api.getPlan ? () => api.getPlan(issueId) : null, 3000, `plan-${issueId}-${tab}`);
+  const approvals = usePolling(tab === "plan" && issueId && api.getApprovals ? () => api.getApprovals(issueId) : null, 3000, `appr-${issueId}-${tab}`);
+  const report = usePolling(tab === "report" && issueId && api.getReport ? () => api.getReport(issueId) : null, 4000, `rep-${issueId}-${tab}`);
+  const scorecards = usePolling(tab === "autonomy" && api.scorecards ? () => api.scorecards() : null, 4000, `auto-${tab}`);
   const stream = useEventStream(issueId ? api.streamUrl(issueId) : null, api.token);
 
   const verify = useCallback(() => api.verifyChain(issueId as string), [api, issueId]);
+  const approve = useCallback(async (h: string, c?: string) => { await api.approvePlan(issueId!, h, c); approvals.refresh(); issues.refresh(); }, [api, issueId, approvals, issues]);
+  const reject = useCallback(async (h: string, r: string) => { await api.rejectPlan(issueId!, h, r); approvals.refresh(); issues.refresh(); }, [api, issueId, approvals, issues]);
+  const promote = useCallback(async (s: string, e: string) => { const res = await api.promoteAutonomy(s, e); scorecards.refresh(); return res; }, [api, scorecards]);
   const showPopup = useMemo(
     () => Boolean(issue?.final_status && !dismissed.has(issue.issue_id)),
     [issue, dismissed],
@@ -98,6 +108,7 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
 
       <main className="centre">
         <StateStrip state={issue?.state ?? null} />
+        <RunControls api={api} issueId={issueId} currentMode={issue?.mode ?? null} onRefresh={issues.refresh} />
         <div role="tablist" className="tabs" aria-label="Run views">
           {TABS.map((t) => (
             <button
@@ -121,9 +132,9 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
             <ToolsTab required={required.data} registry={registry.data} error={registry.error ?? required.error} />
           )}
           {issueId && tab === "audit" && <AuditTab events={audit.data} error={audit.error} onVerify={verify} />}
-          {issueId && TABS.find((t) => t.id === tab && "trackA" in t) && (
-            <TrackAPanel name={TABS.find((t) => t.id === tab)!.label} />
-          )}
+          {issueId && tab === "plan" && <ExecutionPlanTab plan={plan.data} approvals={approvals.data} error={plan.error} onApprove={approve} onReject={reject} />}
+          {issueId && tab === "report" && <ReportTab report={report.data} error={report.error} />}
+          {tab === "autonomy" && <AutonomyTab data={scorecards.data} error={scorecards.error} onPromote={promote} />}
         </div>
       </main>
 
