@@ -259,7 +259,6 @@ def test_execute_step_without_context_is_blocked(track_b):
     step = track_b[2].steps[0]
     before = list(track_b[1]["winrm_jea"].calls)
     bridge._bound_runs.clear()
-    bridge._active_run_id = None
     result = bridge.execute_step(step)
     assert result["status"] == "BLOCKED"
     assert result["stderr"] == "MISSING_RUN_CONTEXT"
@@ -419,3 +418,103 @@ def test_remaining_strict_branches(track_b):
 
     for lease in list(bridge._acquired_leases.get("run-test", [])):
         bridge.locks.release(lease)
+
+
+def test_three_successful_issues_release_run_and_reuse_bridge(track_b):
+    track_b[5].locks.release_all("run-test")
+    bridge = make_bridge(track_b)
+    bridge.release_run("run-test")
+    step = track_b[2].steps[0]
+    hub = MockHubService()
+    canonical_hash = hub.get_sop_status("SOP-WIN-014")["canonical_hash"]
+    graph = create_orchestrator_graph(executor=bridge, verifier=bridge, hub_service=hub,
+                                      interrupt_on_approval=False)
+
+    for index, issue_id in enumerate(("INC-2041", "INC-2042", "INC-2043"), start=1):
+        run_id = f"run-three-{index}"
+        plan = ExecutionPlan.create(issue_id=issue_id, sop=SOPReference(
+            sop_id="SOP-WIN-014", version="1.0.0", canonical_hash=canonical_hash,
+            title="Print Spooler Recovery", tenant_id="tenant-test"), steps=[step])
+        bridge.set_run_context(run_id, issue_id, "tenant-test", plan.plan_hash, plan)
+        state = {
+            "workflow_state": "RECEIVED", "issue_id": issue_id, "environment": "DEV",
+            "mode": "POLICY_BASED", "approval_status": "APPROVED",
+            "plan": {"plan_hash": plan.plan_hash,
+                     "sop": {"sop_id": "SOP-WIN-014", "canonical_hash": canonical_hash},
+                     "steps": [{"step_number": 1, "title": "Restart spooler", "tool_name": "winrm_jea",
+                                "operation": "restart_service", "parameters": {"name": "Spooler", "target_host": "PRN-SRV-01"},
+                                "risk_level": 3, "timeout_seconds": 1}]},
+        }
+        completed = graph.invoke(state)
+        assert completed["workflow_state"] == "COMPLETED"
+        bridge.release_run(run_id)
+
+    bridge = make_bridge(track_b)
+    bridge.release_run("run-test")
+
+
+def test_two_bound_runs_contextless_execute_is_blocked(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    bridge.set_run_context("run-one", "INC-2041", "tenant-test", track_b[2].plan_hash, track_b[2])
+    bridge.set_run_context("run-two", "INC-2042", "tenant-test", track_b[2].plan_hash, track_b[2])
+    before = list(track_b[1]["winrm_jea"].calls)
+    audit_before = list(track_b[0].events)
+
+    result = bridge.execute_step(step)
+
+    assert result["status"] == "BLOCKED"
+    assert list(track_b[1]["winrm_jea"].calls) == before
+    assert list(track_b[0].events) == audit_before
+
+
+def test_lease_held_through_verify_and_released_after(track_b):
+    track_b[5].locks.release_all("run-test")
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    bridge.set_run_context("run-lease", "INC-2041", "tenant-test", track_b[2].plan_hash, track_b[2])
+
+    lease = track_b[5].locks.acquire_all(track_b[3].lock_keys, owner="run-lease", ttl_seconds=30)[0]
+    ctx = {"run_id": "run-lease", "issue_id": "INC-2041", "tenant_id": "tenant-test",
+           "plan_hash": track_b[2].plan_hash, "plan": track_b[2]}
+    result = bridge.execute_step(step, ctx)
+    assert result["success"] is True
+    lease = next(iter(bridge._acquired_leases["run-lease"]))
+    assert track_b[5].locks.validate(lease) is None
+
+    verification = bridge.verify_step(1, run_id="run-lease")
+    assert verification["passed"] is True
+    assert "run-lease" not in bridge._acquired_leases
+
+
+def test_audit_failure_after_action_is_fail_closed(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+
+    class FailFinishedAudit:
+        def __init__(self, sink):
+            self.sink = sink
+            self.fail_finished = False
+        def record(self, event_type, issue_id, tenant_id, actor, payload):
+            if self.fail_finished and event_type.value == "STEP_FINISHED":
+                raise RuntimeError("audit write failed after action")
+            return self.sink.record(event_type, issue_id, tenant_id, actor, payload)
+
+    fail_sink = FailFinishedAudit(bridge.audit)
+    bridge.audit = fail_sink
+    fail_sink.fail_finished = True
+    result = bridge.execute_step(step, context_for(track_b))
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+
+
+def test_verify_without_bound_plan_is_inconclusive(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    result = bridge.execute_step(step, context_for(track_b))
+    assert result["success"] is True
+    bridge._plans.pop("run-test", None)
+
+    verification = bridge.verify_step(1, run_id="run-test")
+    assert verification["passed"] is False
+    assert verification["status"] == "INCONCLUSIVE"

@@ -20,7 +20,6 @@ from contracts.audit import AuditEventTypeEnum
 from contracts.discovery import StepDiscovery
 from contracts.execution import StepExecutionResult, StepStatusEnum
 from contracts.plan import ExecutionStep, ExecutionPlan
-from contracts.sop import SOPReference
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +71,6 @@ class RealExecutorBridge:
         self.cmdb = cmdb
         self._lock = threading.RLock()
         self._bound_runs: Dict[str, Dict[str, Any]] = {}
-        self._active_run_id: Optional[str] = None
         self._results: Dict[tuple[str, str, str, int], StepExecutionResult] = {}
         self._steps: Dict[tuple[str, str, str, int], ExecutionStep] = {}
         self._plans: Dict[str, ExecutionPlan] = {}
@@ -100,7 +98,6 @@ class RealExecutorBridge:
         }
         with self._lock:
             self._bound_runs[str(run_id)] = bound
-            self._active_run_id = str(run_id)
             if plan is not None:
                 self._plans[str(run_id)] = plan
 
@@ -148,22 +145,22 @@ class RealExecutorBridge:
 
         if run_id:
             with self._lock:
-                bound = self._bound_runs.get(str(run_id), {})
+                bound = self._bound_runs.get(str(run_id))
                 plan = self._plans.get(str(run_id))
+            if bound is None:
+                return None, "MISSING_RUN_CONTEXT"
             run_id = str(run_id)
             issue_id = issue_id or bound.get("issue_id")
             tenant_id = tenant_id or bound.get("tenant_id")
             plan_hash = plan_hash or bound.get("plan_hash")
         else:
             with self._lock:
-                if self._active_run_id:
-                    run_id = self._active_run_id
-                    bound = self._bound_runs.get(run_id, {})
+                if len(self._bound_runs) == 1:
+                    run_id = next(iter(self._bound_runs))
+                    bound = self._bound_runs[run_id]
                     plan = self._plans.get(run_id)
                 else:
-                    bound = {}
-                    run_id = None
-                    plan = None
+                    return None, "MISSING_RUN_CONTEXT"
             issue_id = issue_id or bound.get("issue_id")
             tenant_id = tenant_id or bound.get("tenant_id")
             plan_hash = plan_hash or bound.get("plan_hash")
@@ -228,8 +225,10 @@ class RealExecutorBridge:
             step = ExecutionStep.model_validate(step.model_dump(mode="python") if isinstance(step, ExecutionStep) else step)
         except Exception as exc:
             logger.warning("Rejected bad step input: %s", exc)
-            return self._failed_result(0, "", "", "BAD_STEP_INPUT", "Invalid step input",
-                                       trace_id, started, outcome_unknown=False)
+            return self._failed_result(
+                0, "", "", "BAD_STEP_INPUT", "Invalid step input",
+                trace_id, started, outcome_unknown=False,
+            )
 
         resolved, error = self._resolve_context(context, step)
         if error:
@@ -303,7 +302,7 @@ class RealExecutorBridge:
                 self._steps[key] = step
 
         # Caller-provided leases are never owned by the bridge; bridge-acquired leases are released.
-        self._release_acquired_for_step(run_id, ctx.discovery.resource_key)
+        # Bridge-acquired leases remain held until verify_step or release_run.
 
         return {
             "step_number": step.step_number,
@@ -408,19 +407,19 @@ class RealExecutorBridge:
                                              "Audit store unavailable; verification was not performed", {},
                                              trace_id, started)
 
-        if self.verifier is None:
+        if plan is None:
+            real_status = "INCONCLUSIVE"
+            evidence: Dict[str, Any] = {}
+            message = "No bound execution plan exists for this run"
+            passed = False
+        elif self.verifier is None:
             real_status = "INCONCLUSIVE"
             evidence: Dict[str, Any] = {}
             message = "Verifier unavailable"
             passed = False
         else:
             try:
-                effective_plan = plan or ExecutionPlan.create(
-                    issue_id=result.issue_id,
-                    sop=SOPReference(sop_id="SOP-TB-001", version="1.0.0", canonical_hash="0" * 64,
-                                     title="Track B Bridge Step", tenant_id=result.tenant_id),
-                    steps=[step],
-                )
+                effective_plan = plan
                 verified = self.verifier.verify(effective_plan, step, result)
                 real_status = verified.result.status.value if verified.result is not None else "NOT_REQUIRED"
                 evidence_ids = list(verified.result.evidence_ids) if verified.result is not None else []
@@ -451,6 +450,8 @@ class RealExecutorBridge:
             evidence = {}
             message = "Audit store unavailable after verification; fail closed"
 
+        self._release_acquired_leases_for_run(selected_run_id)
+
         return self._verification_result(step_number, passed, real_status, message, evidence,
                                          trace_id, started)
 
@@ -468,9 +469,26 @@ class RealExecutorBridge:
         }
 
     def release_run(self, run_id: str) -> None:
-        """Release all bridge-acquired leases for a run."""
+        """Release leases and remove every piece of state owned by a run."""
         if not run_id:
             return
+        selected = str(run_id)
+        with self._lock:
+            leases = list(self._acquired_leases.pop(selected, []))
+            self._bound_runs.pop(selected, None)
+            self._plans.pop(selected, None)
+            for key in [key for key in self._results if key[2] == selected]:
+                self._results.pop(key, None)
+            for key in [key for key in self._steps if key[2] == selected]:
+                self._steps.pop(key, None)
+        for lease in leases:
+            try:
+                self.locks.release(lease)
+            except Exception:
+                logger.exception("Failed to release lease for run %s resource %s", run_id, lease.resource_key)
+
+    def _release_acquired_leases_for_run(self, run_id: str) -> None:
+        """Release every bridge-acquired lease for a run after verification completes."""
         with self._lock:
             leases = list(self._acquired_leases.pop(str(run_id), []))
         for lease in leases:
