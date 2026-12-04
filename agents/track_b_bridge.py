@@ -13,11 +13,11 @@ import uuid
 from concurrent.futures import Future, TimeoutError
 from typing import Any, Dict, Optional
 
-from agents.a3_discovery import InMemoryLockManager, ToolDiscovery, synthetic_pilot_cmdb
+from agents.a3_discovery import InMemoryLockManager, ToolDiscovery
 from agents.a5_execution import ExecutorWorker, StepContext, StepExecutor
 from agents.a6_verification import StepVerifier
 from contracts.audit import AuditEventTypeEnum
-from contracts.discovery import ResourceLease, StepDiscovery
+from contracts.discovery import StepDiscovery
 from contracts.execution import StepExecutionResult, StepStatusEnum
 from contracts.plan import ExecutionStep, ExecutionPlan
 from contracts.sop import SOPReference
@@ -42,10 +42,7 @@ class RealExecutorBridge:
         executor_worker: Optional[ExecutorWorker] = None,
         step_verifier: Optional[StepVerifier] = None,
         audit_sink: Optional[Any] = None,
-        default_issue_id: str = "INC-0001",
-        default_tenant_id: str = "tenant-default",
-        default_plan_hash: str = "0" * 64,
-        default_run_id: str = "run-default",
+        cmdb: Optional[Any] = None,
     ) -> None:
         executor = executor or step_executor or executor_worker
         verifier = verifier or step_verifier
@@ -72,17 +69,14 @@ class RealExecutorBridge:
             per_step_timeout_seconds = timeout_seconds
         self.timeout_seconds = float(per_step_timeout_seconds or 30.0)
         self.locks = getattr(self.executor, "locks", InMemoryLockManager())
+        self.cmdb = cmdb
         self._lock = threading.RLock()
-        self._thread = threading.local()
-        self._results: Dict[str, Dict[int, StepExecutionResult]] = {}
+        self._bound_runs: Dict[str, Dict[str, Any]] = {}
+        self._active_run_id: Optional[str] = None
+        self._results: Dict[tuple[str, str, str, int], StepExecutionResult] = {}
+        self._steps: Dict[tuple[str, str, str, int], ExecutionStep] = {}
         self._plans: Dict[str, ExecutionPlan] = {}
-        self._steps: Dict[str, Dict[int, ExecutionStep]] = {}
-        self._defaults = {
-            "issue_id": default_issue_id,
-            "tenant_id": default_tenant_id,
-            "plan_hash": default_plan_hash,
-            "run_id": default_run_id,
-        }
+        self._acquired_leases: Dict[str, list[Any]] = {}
 
     def set_run_context(
         self,
@@ -92,16 +86,23 @@ class RealExecutorBridge:
         plan_hash: Optional[str] = None,
         plan: Optional[ExecutionPlan] = None,
     ) -> None:
-        """Bind a run to its identity; useful when callers cannot add context to a step call."""
-        if not run_id:
-            raise ValueError("run_id is required")
-        self._thread.run_id = str(run_id)
-        self._thread.issue_id = str(issue_id)
-        self._thread.tenant_id = str(tenant_id)
-        self._thread.plan_hash = plan_hash or "0" * 64
-        if plan is not None:
-            with self._lock:
-                self._plans[run_id] = plan
+        """Bind a run's complete identity and optional plan for thread-safe reuse."""
+        if not run_id or not issue_id or not tenant_id:
+            raise ValueError("run_id, issue_id, and tenant_id are required")
+        effective_plan_hash = str(plan_hash) if plan_hash else (plan.plan_hash if plan is not None else None)
+        if not effective_plan_hash:
+            raise ValueError("plan_hash or plan with plan_hash is required")
+        bound = {
+            "run_id": str(run_id),
+            "issue_id": str(issue_id),
+            "tenant_id": str(tenant_id),
+            "plan_hash": effective_plan_hash,
+        }
+        with self._lock:
+            self._bound_runs[str(run_id)] = bound
+            self._active_run_id = str(run_id)
+            if plan is not None:
+                self._plans[str(run_id)] = plan
 
     def _audit(self, issue_id: str, tenant_id: str, run_id: str, step_number: int,
                event_type: AuditEventTypeEnum, payload: Dict[str, Any]) -> bool:
@@ -118,81 +119,108 @@ class RealExecutorBridge:
             return False
 
     def _run_id(self, context: Optional[Any]) -> str:
+        """Return only an explicitly supplied run id, never a default."""
         if isinstance(context, dict) and context.get("run_id"):
             return str(context["run_id"])
         if isinstance(context, StepContext) and context.run_id:
             return str(context.run_id)
-        return str(getattr(self._thread, "run_id", self._defaults["run_id"]))
+        return ""
+
+    def _resolve_context(self, context: Optional[Any], step: ExecutionStep) -> tuple[Optional[StepContext], Optional[str]]:
+        """Resolve identity and discovery only from explicit context or set_run_context."""
+        if isinstance(context, StepContext):
+            if context.step != step:
+                return None, "MISSING_RUN_CONTEXT"
+            run_id, issue_id, tenant_id = context.run_id, context.issue_id, context.tenant_id
+            plan_hash, discovery, lease = context.plan_hash, context.discovery, context.lease
+        elif isinstance(context, dict):
+            run_id = context.get("run_id")
+            issue_id = context.get("issue_id")
+            tenant_id = context.get("tenant_id")
+            plan_hash = context.get("plan_hash")
+            discovery = context.get("discovery")
+            lease = context.get("lease")
+        elif context is None:
+            run_id = issue_id = tenant_id = plan_hash = None
+            discovery = lease = None
+        else:
+            return None, "MISSING_RUN_CONTEXT"
+
+        if run_id:
+            with self._lock:
+                bound = self._bound_runs.get(str(run_id), {})
+                plan = self._plans.get(str(run_id))
+            run_id = str(run_id)
+            issue_id = issue_id or bound.get("issue_id")
+            tenant_id = tenant_id or bound.get("tenant_id")
+            plan_hash = plan_hash or bound.get("plan_hash")
+        else:
+            with self._lock:
+                if self._active_run_id:
+                    run_id = self._active_run_id
+                    bound = self._bound_runs.get(run_id, {})
+                    plan = self._plans.get(run_id)
+                else:
+                    bound = {}
+                    run_id = None
+                    plan = None
+            issue_id = issue_id or bound.get("issue_id")
+            tenant_id = tenant_id or bound.get("tenant_id")
+            plan_hash = plan_hash or bound.get("plan_hash")
+
+        if not run_id or not issue_id or not tenant_id or not plan_hash:
+            return None, "MISSING_RUN_CONTEXT"
+
+        if discovery is None:
+            if plan is None or self.executor is None or self.cmdb is None:
+                return None, "DISCOVERY_REQUIRED"
+            registry = getattr(self.executor, "registry", None)
+            if registry is None:
+                return None, "DISCOVERY_REQUIRED"
+            try:
+                finder = ToolDiscovery(registry, self.cmdb, self.locks)
+                report = finder.discover(plan, str(tenant_id))
+                discovery = next((found for found in report.steps
+                                  if found.step_number == step.step_number), None)
+            except Exception:
+                logger.exception("Discovery failed for run %s step %s", run_id, step.step_number)
+                return None, "DISCOVERY_REQUIRED"
+            if discovery is None:
+                return None, "DISCOVERY_REQUIRED"
+
+        if not isinstance(discovery, StepDiscovery):
+            return None, "DISCOVERY_REQUIRED"
+
+        if not discovery.read_only:
+            if lease is None:
+                if not discovery.resource_key:
+                    return None, "LEASE_REQUIRED"
+                try:
+                    acquired = self.locks.acquire_all([discovery.resource_key], owner=str(run_id), ttl_seconds=30)
+                    lease = acquired[0] if acquired else None
+                    if lease is not None:
+                        with self._lock:
+                            self._acquired_leases.setdefault(str(run_id), []).append(lease)
+                except Exception as exc:
+                    logger.warning("Could not acquire lease for run %s: %s", run_id, exc)
+                    lease = None
+            if lease is None:
+                return None, "LEASE_REQUIRED"
+
+        return StepContext(issue_id=str(issue_id), tenant_id=str(tenant_id), plan_hash=str(plan_hash),
+                           run_id=str(run_id), step=step, discovery=discovery, lease=lease), None
 
     def _context(self, step: ExecutionStep, context: Optional[Any]) -> StepContext:
-        if isinstance(context, StepContext):
-            ctx = context
-            if ctx.step != step:
-                raise ValueError("StepContext.step does not match the requested step")
-            return ctx
-
-        if context is not None and not isinstance(context, dict):
-            raise ValueError("context must be a dictionary or StepContext")
-
-        values = dict(context or {}) if isinstance(context, dict) else {}
-        run_id = str(values.get("run_id") or getattr(self._thread, "run_id", self._defaults["run_id"]))
-        issue_id = str(values.get("issue_id") or getattr(self._thread, "issue_id", self._defaults["issue_id"]))
-        tenant_id = str(values.get("tenant_id") or getattr(self._thread, "tenant_id", self._defaults["tenant_id"]))
-        plan_hash = str(values.get("plan_hash") or getattr(self._thread, "plan_hash", self._defaults["plan_hash"]))
-
-        discovery = values.get("discovery")
-        lease = values.get("lease")
-        if discovery is None:
-            with self._lock:
-                plan = self._plans.get(run_id)
-            if plan is not None:
-                registry = getattr(self.executor, "registry", None)
-                if registry is not None:
-                    finder = ToolDiscovery(registry, synthetic_pilot_cmdb(tenant_id), self.locks)
-                    report = finder.discover(plan, tenant_id)
-                    discovery = next((found for found in report.steps
-                                      if found.step_number == step.step_number), None)
-                    if discovery is not None and discovery.resource_key and lease is None:
-                        leases = self.locks.acquire_all([discovery.resource_key], owner=run_id, ttl_seconds=30)
-                        lease = leases[0] if leases else None
-        if discovery is None:
-            discovery = self._discover(step)
-
-        plan = values.get("plan")
-        if isinstance(plan, ExecutionPlan):
-            with self._lock:
-                self._plans[run_id] = plan
-
-        return StepContext(
-            issue_id=issue_id,
-            tenant_id=tenant_id,
-            plan_hash=plan_hash,
-            run_id=run_id,
-            step=step,
-            discovery=discovery,
-            lease=lease,
-        )
-
-    def _discover(self, step: ExecutionStep) -> StepDiscovery:
-        registry = getattr(self.executor, "registry", None)
-        read_only = False
-        if registry is not None:
-            try:
-                read_only = bool(registry.get_spec(step.tool_name).get_operation(step.operation).read_only)
-            except Exception:
-                read_only = False
-        return StepDiscovery(
-            step_number=step.step_number,
-            tool_name=step.tool_name,
-            operation=step.operation,
-            read_only=read_only,
-            tool_status="AVAILABLE",
-            target_status="NOT_APPLICABLE",
-            resource_key=None,
-        )
+        """Backward-compatible internal helper; strict resolution is performed by _resolve_context."""
+        resolved, error = self._resolve_context(context, step)
+        if error:
+            raise ValueError(error)
+        if resolved is None:
+            raise ValueError("MISSING_RUN_CONTEXT")
+        return resolved
 
     def execute_step(self, step: ExecutionStep, context: Optional[Dict[str, Any] | StepContext] = None) -> Dict[str, Any]:
-        """Execute one step and return mock-compatible fields plus Track B metadata."""
+        """Execute one step and never claim success without a confirmed real result and audit trail."""
         started = time.perf_counter()
         trace_id = str(uuid.uuid4())
 
@@ -200,62 +228,54 @@ class RealExecutorBridge:
             step = ExecutionStep.model_validate(step.model_dump(mode="python") if isinstance(step, ExecutionStep) else step)
         except Exception as exc:
             logger.warning("Rejected bad step input: %s", exc)
-            run_id = self._run_id(context)
-            issue_id = str((context or {}).get("issue_id", getattr(self._thread, "issue_id", self._defaults["issue_id"]))) if isinstance(context, dict) else getattr(self._thread, "issue_id", self._defaults["issue_id"])
-            tenant_id = str((context or {}).get("tenant_id", getattr(self._thread, "tenant_id", self._defaults["tenant_id"]))) if isinstance(context, dict) else getattr(self._thread, "tenant_id", self._defaults["tenant_id"])
-            self._audit(issue_id, tenant_id, run_id, 0, AuditEventTypeEnum.STEP_STARTED,
-                        {"trace_id": trace_id, "status": "BAD_STEP_INPUT"})
-            return self._failed_result(0, "", "", "BAD_STEP_INPUT", "Invalid step input", trace_id, started,
-                                       outcome_unknown=False)
+            return self._failed_result(0, "", "", "BAD_STEP_INPUT", "Invalid step input",
+                                       trace_id, started, outcome_unknown=False)
 
-        run_id = self._run_id(context)
-        self._thread.run_id = run_id
-        try:
-            ctx = self._context(step, context)
-        except Exception as exc:
-            logger.warning("Rejected bad execution context: %s", exc)
-            self._audit(self._defaults["issue_id"], self._defaults["tenant_id"], run_id, step.step_number,
-                        AuditEventTypeEnum.STEP_STARTED, {"trace_id": trace_id, "status": "BAD_STEP_INPUT"})
+        resolved, error = self._resolve_context(context, step)
+        if error:
+            logger.warning("Rejected step %s because %s", step.step_number, error)
             return self._failed_result(step.step_number, step.tool_name, step.operation,
-                                       "BAD_CONTEXT", "Invalid execution context", trace_id, started,
-                                       outcome_unknown=False)
+                                       error, error, trace_id, started, outcome_unknown=False)
+        if resolved is None:
+            return self._failed_result(step.step_number, step.tool_name, step.operation,
+                                       "MISSING_RUN_CONTEXT", "MISSING_RUN_CONTEXT",
+                                       trace_id, started, outcome_unknown=False)
 
+        ctx = resolved
+        run_id = ctx.run_id
         if not self._audit(ctx.issue_id, ctx.tenant_id, run_id, step.step_number,
                            AuditEventTypeEnum.STEP_STARTED,
                            {"trace_id": trace_id, "tool": step.tool_name, "operation": step.operation}):
+            self.release_run(run_id)
             return self._failed_result(step.step_number, step.tool_name, step.operation,
                                        "AUDIT_UNAVAILABLE", "Audit store unavailable: no audit, no action",
                                        trace_id, started, outcome_unknown=False)
 
+        real_result: Optional[StepExecutionResult] = None
         if self.worker is None:
             result_status = "BLOCKED"
-            error = "EXECUTOR_UNAVAILABLE"
-            real_result = None
+            error_code = "EXECUTOR_UNAVAILABLE"
         else:
-            future: Future = self.worker.submit(ctx)
-            timeout = min(float(step.timeout_seconds), self.timeout_seconds)
             try:
+                future: Future = self.worker.submit(ctx)
+                timeout = min(float(step.timeout_seconds), self.timeout_seconds)
                 real_result = future.result(timeout=timeout)
-                result_status = real_result.status.value
-                error = real_result.error_code or ""
                 if not isinstance(real_result, StepExecutionResult):
                     raise RuntimeError("Executor returned an invalid result")
+                result_status = real_result.status.value
+                error_code = real_result.error_code or ""
             except TimeoutError:
-                real_result = None
                 result_status = "OUTCOME_UNKNOWN"
-                error = "STEP_TIMEOUT"
-            except BaseException as exc:
+                error_code = "STEP_TIMEOUT"
+            except Exception as exc:
                 logger.exception("Executor crashed for run %s step %s", run_id, step.step_number)
-                real_result = None
                 result_status = "OUTCOME_UNKNOWN"
-                error = "EXECUTOR_CRASH"
+                error_code = "EXECUTOR_CRASH"
 
-        outcome_unknown = result_status == StepStatusEnum.OUTCOME_UNKNOWN.value or error == "STEP_TIMEOUT"
-        success = result_status in {StepStatusEnum.SUCCEEDED.value, StepStatusEnum.SKIPPED_ALREADY_DONE.value}
+        outcome_unknown = real_result is None or real_result.status == StepStatusEnum.OUTCOME_UNKNOWN
+        success = real_result is not None and real_result.succeeded
 
         if real_result is not None:
-            success = real_result.succeeded
-            outcome_unknown = real_result.status == StepStatusEnum.OUTCOME_UNKNOWN
             evidence_ref = real_result.evidence[0].evidence_id if real_result.evidence else ""
             idempotency_key = real_result.idempotency_key
             stdout = real_result.output or {}
@@ -266,22 +286,24 @@ class RealExecutorBridge:
             stdout = {}
             stderr = "Executor did not return a confirmed result"
 
-        if success:
-            event_status = AuditEventTypeEnum.STEP_FINISHED
-        else:
-            event_status = AuditEventTypeEnum.STEP_FINISHED
-        if not self._audit(ctx.issue_id, ctx.tenant_id, run_id, step.step_number, event_status,
-                           {"trace_id": trace_id, "status": result_status, "error_code": error,
-                            "success": success, "outcome_unknown": outcome_unknown}):
+        if not self._audit(ctx.issue_id, ctx.tenant_id, run_id, step.step_number,
+                           AuditEventTypeEnum.STEP_FINISHED,
+                           {"trace_id": trace_id, "status": result_status,
+                            "error_code": error_code, "success": success,
+                            "outcome_unknown": outcome_unknown}):
             success = False
             outcome_unknown = True
             result_status = "OUTCOME_UNKNOWN"
-            error = "AUDIT_UNAVAILABLE"
+            error_code = "AUDIT_UNAVAILABLE"
 
         if success:
+            key = (ctx.tenant_id, ctx.issue_id, run_id, step.step_number)
             with self._lock:
-                self._results.setdefault(run_id, {})[step.step_number] = real_result
-                self._steps.setdefault(run_id, {})[step.step_number] = step
+                self._results[key] = real_result
+                self._steps[key] = step
+
+        # Caller-provided leases are never owned by the bridge; bridge-acquired leases are released.
+        self._release_acquired_for_step(run_id, ctx.discovery.resource_key)
 
         return {
             "step_number": step.step_number,
@@ -298,6 +320,27 @@ class RealExecutorBridge:
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "trace_id": trace_id,
         }
+
+    def _release_acquired_for_step(self, run_id: str, resource_key: Optional[str]) -> None:
+        """Release only bridge-owned leases associated with the completed step."""
+        if not resource_key:
+            return
+        with self._lock:
+            leases = list(self._acquired_leases.get(run_id, []))
+        remaining = []
+        for lease in leases:
+            if lease.resource_key == resource_key:
+                try:
+                    self.locks.release(lease)
+                except Exception:
+                    logger.exception("Failed to release lease for run %s resource %s", run_id, resource_key)
+            else:
+                remaining.append(lease)
+        with self._lock:
+            if remaining:
+                self._acquired_leases[run_id] = remaining
+            else:
+                self._acquired_leases.pop(run_id, None)
 
     def _failed_result(self, step_number: int, tool_name: str, operation: str, error: str,
                        message: str, trace_id: str, started: float,
@@ -318,61 +361,64 @@ class RealExecutorBridge:
             "trace_id": trace_id,
         }
 
-    def verify_step(self, step_number: int, expected: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Verify the real result for this step in the current thread's run."""
+    def verify_step(self, step_number: int, expected: Optional[Dict[str, Any]] = None,
+                    run_id: Optional[str] = None) -> Dict[str, Any]:
+        """Verify a real result for an exact run, from the bound run or explicit run_id."""
         started = time.perf_counter()
         trace_id = str(uuid.uuid4())
-        run_id = str(getattr(self._thread, "run_id", self._defaults["run_id"]))
 
         with self._lock:
-            result = (self._results.get(run_id) or {}).get(step_number)
-            step = (self._steps.get(run_id) or {}).get(step_number)
-            plan = self._plans.get(run_id)
+            if run_id:
+                selected_run_id = str(run_id)
+            elif len(self._bound_runs) == 1:
+                selected_run_id = next(iter(self._bound_runs))
+            else:
+                selected_run_id = ""
+
+            if not selected_run_id:
+                return self._verification_result(step_number, False, "MISSING_RUN_CONTEXT",
+                                                 "A bound run or explicit run_id is required", {},
+                                                 trace_id, started)
+
+            bound = self._bound_runs.get(selected_run_id)
+            if bound is None:
+                return self._verification_result(step_number, False, "MISSING_RUN_CONTEXT",
+                                                 "No run context is bound for this run", {},
+                                                 trace_id, started)
+
+            tenant_id = bound["tenant_id"]
+            issue_id = bound["issue_id"]
+            plan = self._plans.get(selected_run_id)
+            key = (tenant_id, issue_id, selected_run_id, step_number)
+            result = self._results.get(key)
+            step = self._steps.get(key)
 
         if result is None or step is None:
-            if not self._audit(self._defaults["issue_id"], self._defaults["tenant_id"], run_id,
-                               step_number, AuditEventTypeEnum.STEP_VERIFIED,
-                               {"trace_id": trace_id, "passed": False, "status": "NO_REAL_RESULT"}):
-                pass
-            return {
-                "step_number": step_number,
-                "passed": False,
-                "message": "No real execution result exists for this run and step",
-                "evidence": {},
-                "status": "FAILED",
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-                "trace_id": trace_id,
-            }
+            self._audit(issue_id, tenant_id, selected_run_id, step_number,
+                        AuditEventTypeEnum.STEP_VERIFIED,
+                        {"trace_id": trace_id, "passed": False, "status": "NO_REAL_RESULT"})
+            return self._verification_result(step_number, False, "FAILED",
+                                             "No real execution result exists for this run and step", {},
+                                             trace_id, started)
 
-        if not self._audit(result.issue_id, result.tenant_id, run_id, step_number,
+        if not self._audit(result.issue_id, result.tenant_id, selected_run_id, step_number,
                            AuditEventTypeEnum.STEP_VERIFIED,
                            {"trace_id": trace_id, "phase": "before"}):
-            return {
-                "step_number": step_number,
-                "passed": False,
-                "message": "Audit store unavailable; verification was not performed",
-                "evidence": {},
-                "status": "INCONCLUSIVE",
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-                "trace_id": trace_id,
-            }
+            return self._verification_result(step_number, False, "INCONCLUSIVE",
+                                             "Audit store unavailable; verification was not performed", {},
+                                             trace_id, started)
 
         if self.verifier is None:
             real_status = "INCONCLUSIVE"
-            evidence = {}
+            evidence: Dict[str, Any] = {}
             message = "Verifier unavailable"
             passed = False
         else:
             try:
                 effective_plan = plan or ExecutionPlan.create(
                     issue_id=result.issue_id,
-                    sop=SOPReference(
-                        sop_id="SOP-TB-001",
-                        version="1.0.0",
-                        canonical_hash="0" * 64,
-                        title="Track B Bridge Step",
-                        tenant_id=result.tenant_id,
-                    ),
+                    sop=SOPReference(sop_id="SOP-TB-001", version="1.0.0", canonical_hash="0" * 64,
+                                     title="Track B Bridge Step", tenant_id=result.tenant_id),
                     steps=[step],
                 )
                 verified = self.verifier.verify(effective_plan, step, result)
@@ -380,23 +426,23 @@ class RealExecutorBridge:
                 evidence_ids = list(verified.result.evidence_ids) if verified.result is not None else []
                 evidence = {"status": real_status, "evidence_ids": evidence_ids}
                 message = verified.result.summary if verified.result is not None else verified.reason
-                has_evidence = bool(evidence_ids)
-                passed = real_status == "PASSED" and has_evidence
+                passed = real_status == "PASSED" and bool(evidence_ids)
 
                 if expected is not None:
                     observed = verified.result.observed_state if verified.result is not None else {}
-                    mismatches = {key: observed.get(key) for key, value in expected.items() if observed.get(key) != value}
+                    mismatches = {key: observed.get(key) for key, value in expected.items()
+                                  if observed.get(key) != value}
                     if mismatches:
                         passed = False
                         message = f"Expected verification state differs: {mismatches}"
-            except BaseException as exc:
-                logger.exception("Verifier crashed for run %s step %s", run_id, step_number)
+            except Exception as exc:
+                logger.exception("Verifier crashed for run %s step %s", selected_run_id, step_number)
                 real_status = "INCONCLUSIVE"
                 evidence = {}
                 message = f"Verifier crashed: {type(exc).__name__}"
                 passed = False
 
-        if not self._audit(result.issue_id, result.tenant_id, run_id, step_number,
+        if not self._audit(result.issue_id, result.tenant_id, selected_run_id, step_number,
                            AuditEventTypeEnum.STEP_VERIFIED,
                            {"trace_id": trace_id, "passed": passed, "status": real_status,
                             "evidence_ids": evidence.get("evidence_ids", [])}):
@@ -405,15 +451,33 @@ class RealExecutorBridge:
             evidence = {}
             message = "Audit store unavailable after verification; fail closed"
 
+        return self._verification_result(step_number, passed, real_status, message, evidence,
+                                         trace_id, started)
+
+    @staticmethod
+    def _verification_result(step_number: int, passed: bool, status: str, message: str,
+                             evidence: Dict[str, Any], trace_id: str, started: float) -> Dict[str, Any]:
         return {
             "step_number": step_number,
             "passed": passed,
             "message": message,
             "evidence": evidence,
-            "status": real_status,
+            "status": status,
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "trace_id": trace_id,
         }
+
+    def release_run(self, run_id: str) -> None:
+        """Release all bridge-acquired leases for a run."""
+        if not run_id:
+            return
+        with self._lock:
+            leases = list(self._acquired_leases.pop(str(run_id), []))
+        for lease in leases:
+            try:
+                self.locks.release(lease)
+            except Exception:
+                logger.exception("Failed to release lease for run %s resource %s", run_id, lease.resource_key)
 
 
 class RealVerifierBridge:
@@ -424,5 +488,6 @@ class RealVerifierBridge:
             raise TypeError("executor_bridge must be a RealExecutorBridge")
         self.bridge = executor_bridge
 
-    def verify_step(self, step_number: int, expected: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self.bridge.verify_step(step_number, expected)
+    def verify_step(self, step_number: int, expected: Optional[Dict[str, Any]] = None,
+                    run_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.bridge.verify_step(step_number, expected, run_id=run_id)

@@ -7,7 +7,7 @@ import time
 import pytest
 
 from agents.a3_discovery import InMemoryLockManager, ToolDiscovery, synthetic_pilot_cmdb
-from agents.a5_execution import InMemoryAuditSink, StepExecutor
+from agents.a5_execution import InMemoryAuditSink, StepContext, StepExecutor
 from agents.a6_verification import StepVerifier
 from agents.track_b_bridge import RealExecutorBridge, RealVerifierBridge
 from contracts.plan import ExecutionPlan, ExecutionStep
@@ -15,6 +15,7 @@ from contracts.policy import RiskLevelEnum
 from contracts.sop import SOPReference
 from orchestrator.state_graph import create_orchestrator_graph
 from tools.adapters.mock import build_mock_registry, MockFaultEnum
+from hub_client.mock_hub import MockHubService
 
 
 @pytest.fixture
@@ -46,6 +47,7 @@ def context_for(track_b, run_id="run-test"):
 def make_bridge(track_b, timeout=1.0):
     audit, _, _, _, _, executor, verifier = track_b
     bridge = RealExecutorBridge(executor=executor, verifier=verifier, audit=audit,
+                                cmdb=synthetic_pilot_cmdb("tenant-test"),
                                 per_step_timeout_seconds=timeout)
     _, _, plan, _, _, _, _ = track_b
     bridge.set_run_context("run-test", plan.issue_id, "tenant-test", plan.plan_hash, plan)
@@ -103,7 +105,7 @@ def test_audit_failure_stops_step(track_b):
     bridge.audit.available = False
     result = bridge.execute_step(track_b[2].steps[0], context_for(track_b))
     assert result["success"] is False
-    assert result["status"] in {"BLOCKED", "OUTCOME_UNKNOWN"}
+    assert result["status"] == "BLOCKED"
 
 
 def test_bad_step_input_rejected(track_b):
@@ -116,14 +118,32 @@ def test_bad_step_input_rejected(track_b):
 def test_full_graph_completed_and_needs_human(track_b):
     bridge = make_bridge(track_b)
     step = track_b[2].steps[0]
-    state = {"workflow_state": "RECEIVED", "issue_id": "INC-2041", "environment": "DEV",
-             "mode": "POLICY_BASED", "plan": {"plan_hash": track_b[2].plan_hash,
-             "sop": {"sop_id": "SOP-WIN-014", "canonical_hash": "0" * 64},
-             "steps": [{"step_number": 1, "title": "Restart spooler", "tool_name": "winrm_jea",
-                        "operation": "restart_service", "parameters": {"name": "Spooler", "target_host": "PRN-SRV-01"},
-                        "risk_level": 1, "timeout_seconds": 1}]}}
+    state = {
+        "workflow_state": "RECEIVED",
+        "issue_id": "INC-2041",
+        "environment": "DEV",
+        "mode": "POLICY_BASED",
+        "approval_status": "APPROVED",
+        "plan": {
+            "plan_hash": track_b[2].plan_hash,
+            "sop": {"sop_id": "SOP-WIN-014", "canonical_hash": "0" * 64},
+            "steps": [{
+                "step_number": 1,
+                "title": "Restart spooler",
+                "tool_name": "winrm_jea",
+                "operation": "restart_service",
+                "parameters": {"name": "Spooler", "target_host": "PRN-SRV-01"},
+                "risk_level": 3,
+                "timeout_seconds": 1,
+            }],
+        },
+    }
 
-    graph = create_orchestrator_graph(executor=bridge, verifier=bridge, interrupt_on_approval=False)
+    hub = MockHubService()
+    sop_status = hub.get_sop_status("SOP-WIN-014")
+    state["plan"]["sop"]["canonical_hash"] = sop_status["canonical_hash"]
+    graph = create_orchestrator_graph(executor=bridge, verifier=bridge, hub_service=hub,
+                                      interrupt_on_approval=False)
     bridge.set_run_context("run-test", "INC-2041", "tenant-test", track_b[2].plan_hash, track_b[2])
     completed = graph.invoke(state)
     assert completed["workflow_state"] == "COMPLETED"
@@ -184,13 +204,18 @@ def test_constructor_validation_and_context_mismatch(track_b):
     bridge = make_bridge(track_b)
     with pytest.raises(ValueError):
         bridge.set_run_context("", "INC-2041", "tenant-test")
+    with pytest.raises(ValueError):
+        bridge.set_run_context("run-no-plan", "INC-2041", "tenant-test")
 
     other_step = ExecutionStep(step_number=2, title="Other step", tool_name="monitoring",
                                operation="check_sql", parameters={"instance": "PROD-SQL-01"},
                                timeout_seconds=1)
     real_ctx = bridge._context(track_b[2].steps[0], context_for(track_b))
+    mismatch_ctx = StepContext(issue_id=real_ctx.issue_id, tenant_id=real_ctx.tenant_id,
+                               plan_hash=real_ctx.plan_hash, run_id=real_ctx.run_id,
+                               step=other_step, discovery=real_ctx.discovery, lease=real_ctx.lease)
     with pytest.raises(ValueError):
-        bridge._context(other_step, real_ctx)
+        bridge._context(track_b[2].steps[0], mismatch_ctx)
 
 
 def test_worker_alias_and_step_context(track_b):
@@ -199,7 +224,8 @@ def test_worker_alias_and_step_context(track_b):
     executor.locks.release_all("run-test")
     worker = ExecutorWorker(executor)
     bridge = RealExecutorBridge(executor_worker=worker, step_verifier=verifier,
-                                audit_sink=audit, timeout_seconds=0.5)
+                                audit_sink=audit, cmdb=synthetic_pilot_cmdb("tenant-test"),
+                                timeout_seconds=0.5)
     bridge.set_run_context("run-alias", plan.issue_id, "tenant-test", plan.plan_hash, plan)
     step = plan.steps[0]
     ctx = bridge._context(step, {"run_id": "run-alias", "issue_id": plan.issue_id,
@@ -226,3 +252,170 @@ def test_executor_crash_returns_outcome_unknown(track_b):
     result = bridge.execute_step(track_b[2].steps[0], context_for(track_b))
     assert result["success"] is False
     assert result["outcome_unknown"] is True
+
+
+def test_execute_step_without_context_is_blocked(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    before = list(track_b[1]["winrm_jea"].calls)
+    bridge._bound_runs.clear()
+    bridge._active_run_id = None
+    result = bridge.execute_step(step)
+    assert result["status"] == "BLOCKED"
+    assert result["stderr"] == "MISSING_RUN_CONTEXT"
+    assert list(track_b[1]["winrm_jea"].calls) == before
+
+
+def test_real_threads_parallel_runs_and_cross_thread_verify(track_b):
+    track_b[5].locks.release_all("run-test")
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+
+    def execute(run_id, issue_id):
+        bridge.set_run_context(run_id, issue_id, "tenant-test", track_b[2].plan_hash, track_b[2])
+        ctx = {"run_id": run_id, "issue_id": issue_id, "tenant_id": "tenant-test",
+               "plan_hash": track_b[2].plan_hash, "plan": track_b[2]}
+        return bridge.execute_step(step, ctx)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(execute, "run-A", "INC-2041")
+        b = pool.submit(execute, "run-B", "INC-2042")
+        ra, rb = a.result(), b.result()
+
+    assert ra["success"] is True
+    assert rb["success"] is False
+
+    def verify(run_id):
+        return bridge.verify_step(1, run_id=run_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        va = pool.submit(verify, "run-A")
+        vb = pool.submit(verify, "run-B")
+        assert va.result()["passed"] is True
+        assert vb.result()["passed"] is False
+
+
+def test_second_run_same_host_after_first_release(track_b):
+    track_b[5].locks.release_all("run-test")
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    bridge.set_run_context("run-one", "INC-2041", "tenant-test", track_b[2].plan_hash, track_b[2])
+    first = bridge.execute_step(step, {"run_id": "run-one", "issue_id": "INC-2041",
+                                        "tenant_id": "tenant-test", "plan_hash": track_b[2].plan_hash,
+                                        "plan": track_b[2]})
+    assert first["success"] is True
+    bridge.release_run("run-one")
+
+    bridge.set_run_context("run-two", "INC-2042", "tenant-test", track_b[2].plan_hash, track_b[2])
+    second = bridge.execute_step(step, {"run_id": "run-two", "issue_id": "INC-2042",
+                                         "tenant_id": "tenant-test", "plan_hash": track_b[2].plan_hash,
+                                         "plan": track_b[2]})
+    assert second["success"] is True
+
+
+def test_missing_discovery_and_lease_fail_closed(track_b):
+    audit, _, plan, _, _, executor, verifier = track_b
+    bridge = RealExecutorBridge(executor=executor, verifier=verifier, audit=audit,
+                                per_step_timeout_seconds=1)
+    bridge.set_run_context("run-no-cmdb", plan.issue_id, "tenant-test", plan.plan_hash, plan)
+    step = plan.steps[0]
+    result = bridge.execute_step(step, {"run_id": "run-no-cmdb"})
+    assert result["status"] == "BLOCKED"
+    assert result["stderr"] == "DISCOVERY_REQUIRED"
+
+
+def test_missing_lease_and_release_run(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    bridge.set_run_context("run-no-lease", track_b[2].issue_id, "tenant-test", track_b[2].plan_hash, track_b[2])
+    result = bridge.execute_step(step, {"run_id": "run-no-lease", "issue_id": track_b[2].issue_id,
+                                         "tenant_id": "tenant-test", "plan_hash": track_b[2].plan_hash,
+                                         "discovery": track_b[3].steps[0], "lease": None,
+                                         "plan": track_b[2]})
+    assert result["success"] is False
+    bridge.release_run("run-no-lease")
+
+
+def test_verify_missing_run_context(track_b):
+    bridge = make_bridge(track_b)
+    bridge._bound_runs.clear()
+    result = bridge.verify_step(1, run_id="missing-run")
+    assert result["passed"] is False
+    assert result["status"] == "MISSING_RUN_CONTEXT"
+
+
+def test_timeout_and_crash_branches(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+
+    class TimeoutFuture:
+        def result(self, timeout):
+            raise TimeoutError()
+
+    class TimeoutWorker:
+        def submit(self, ctx):
+            return TimeoutFuture()
+
+    bridge.worker = TimeoutWorker()
+    timed = bridge.execute_step(step, context_for(track_b))
+    assert timed["outcome_unknown"] is True
+
+    class CrashVerifier:
+        def verify(self, plan, step, result):
+            raise RuntimeError("crash")
+
+    bridge.worker = make_bridge(track_b).worker
+    bridge.execute_step(step, context_for(track_b))
+    bridge.verifier = CrashVerifier()
+    crashed = bridge.verify_step(1)
+    assert crashed["passed"] is False
+
+
+def test_worker_unavailable_branch(track_b):
+    audit, _, plan, _, _, executor, verifier = track_b
+    bridge = RealExecutorBridge(executor=None, verifier=verifier, audit=audit,
+                                cmdb=synthetic_pilot_cmdb("tenant-test"), per_step_timeout_seconds=1)
+    bridge.set_run_context("run-none-worker", plan.issue_id, "tenant-test", plan.plan_hash, plan)
+    result = bridge.execute_step(plan.steps[0], {"run_id": "run-none-worker",
+                                                 "issue_id": plan.issue_id,
+                                                 "tenant_id": "tenant-test",
+                                                 "plan_hash": plan.plan_hash,
+                                                 "plan": plan})
+    assert result["status"] == "BLOCKED"
+
+
+def test_invalid_discovery_and_context_branches(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+    invalid = bridge.execute_step(step, {"run_id": "run-test", "issue_id": "INC-2041",
+                                          "tenant_id": "tenant-test", "plan_hash": track_b[2].plan_hash,
+                                          "discovery": object()})
+    assert invalid["status"] == "BLOCKED"
+
+    mismatch = bridge.execute_step(step, StepContext(issue_id="INC-2041", tenant_id="tenant-test",
+                                                     plan_hash=track_b[2].plan_hash,
+                                                     run_id="run-test", step=track_b[2].steps[0],
+                                                     discovery=object()))
+    assert mismatch["status"] == "BLOCKED"
+
+
+def test_remaining_strict_branches(track_b):
+    bridge = make_bridge(track_b)
+    step = track_b[2].steps[0]
+
+    mismatch = StepContext(issue_id="INC-2041", tenant_id="tenant-test",
+                           plan_hash=track_b[2].plan_hash, run_id="run-test",
+                           step=ExecutionStep(step_number=2, title="Other step", tool_name="monitoring",
+                                              operation="check_sql", parameters={"instance": "PROD-SQL-01"}),
+                           discovery=track_b[3].steps[0])
+    resolved, error = bridge._resolve_context(mismatch, step)
+    assert resolved is None and error == "MISSING_RUN_CONTEXT"
+
+    assert bridge.execute_step({"step_number": 0})["status"] == "BLOCKED"
+
+    bridge.audit.available = False
+    result = bridge.execute_step(step, context_for(track_b))
+    assert result["status"] == "BLOCKED"
+
+    for lease in list(bridge._acquired_leases.get("run-test", [])):
+        bridge.locks.release(lease)
