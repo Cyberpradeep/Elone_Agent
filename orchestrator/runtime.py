@@ -20,12 +20,8 @@ from agents.a4_policy.advisory import SafeLLMAdvisoryClient
 from agents.a4_policy.engine import PlanPolicyEvaluation, PolicyEngine
 from agents.a5_execution.executor import StepContext, StepExecutor
 from agents.a6_verification import RunSummarizer, RunSummary, StepVerifier, decide_final_status
-from api.console_services import IssueBoard, IssueSummary
-from api.routes_plans import GLOBAL_PLAN_REGISTRY
 from approvals.engine import ApprovalManager
 from audit import AuditDatabase, EvidenceStore, ReportGenerator, RunReport, SqliteAuditStore, store_run_evidence
-from autonomy.modes import ModeRouter
-from autonomy.scorecard import AutonomyScorecard
 from cache import KnowledgeCache, PlanCache
 from contracts.approval import ApprovalRequest
 from contracts.audit import AuditEventTypeEnum
@@ -138,9 +134,9 @@ class EngineRuntime:
         registry: Optional[ToolRegistry] = None, cmdb: Optional[Cmdb] = None,
         locks: Optional[InMemoryLockManager] = None, db: Optional[AuditDatabase] = None,
         audit_store: Optional[SqliteAuditStore] = None, evidence_store: Optional[EvidenceStore] = None,
-        issues: Optional[IssueBoard] = None, binding_registry: Optional[BindingRegistry] = None,
-        approval_manager: Optional[ApprovalManager] = None, scorecard: Optional[AutonomyScorecard] = None,
-        mode_router: Optional[ModeRouter] = None, policy_engine: Optional[PolicyEngine] = None,
+        issues: Optional[Any] = None, binding_registry: Optional[BindingRegistry] = None,
+        approval_manager: Optional[ApprovalManager] = None, scorecard: Optional[Any] = None,
+        mode_router: Optional[Any] = None, policy_engine: Optional[PolicyEngine] = None,
         advisory_client: Optional[SafeLLMAdvisoryClient] = None, knowledge_cache: Optional[KnowledgeCache] = None,
         plan_cache: Optional[PlanCache] = None, kill_switch: Optional[KillSwitch] = None,
         pause_controller: Optional[PauseController] = None, summarizer: Optional[RunSummarizer] = None,
@@ -154,14 +150,23 @@ class EngineRuntime:
         self.db = db or AuditDatabase(":memory:")
         self.audit_store = audit_store or SqliteAuditStore(self.db)
         self.evidence_store = evidence_store or EvidenceStore(self.db)
-        self.issues = issues or IssueBoard()
+        if issues is None:
+            from api.console_services import IssueBoard
+            issues = IssueBoard()
+        self.issues = issues
         self.knowledge_cache = knowledge_cache if knowledge_cache is not None else KnowledgeCache()
         self.plan_cache = plan_cache if plan_cache is not None else PlanCache()
         self.planner = DeterministicPlanner(registry=binding_registry, plan_cache=self.plan_cache)
         self.policy_engine, self.advisory_client = policy_engine or PolicyEngine(), advisory_client
         self.approval_manager = approval_manager or ApprovalManager()
-        self.scorecard = scorecard or AutonomyScorecard()
-        self.mode_router = mode_router or ModeRouter(self.scorecard)
+        if scorecard is None:
+            from autonomy.scorecard import AutonomyScorecard
+            scorecard = AutonomyScorecard()
+        self.scorecard = scorecard
+        if mode_router is None:
+            from autonomy.modes import ModeRouter
+            mode_router = ModeRouter(self.scorecard)
+        self.mode_router = mode_router
         self.kill_switch = kill_switch or GLOBAL_KILL_SWITCH
         self.pause_controller = pause_controller or GLOBAL_PAUSE_CONTROLLER
         self.executor = StepExecutor(
@@ -257,6 +262,7 @@ class EngineRuntime:
         requester_id: str = "system_intake", requester_clearance: Optional[int] = None,
         cmdb_context: Optional[Dict[str, Any]] = None,
     ) -> EngineRunResult:
+        from api.console_services import IssueSummary
         run_id = f"run-{uuid.uuid4().hex[:12]}"
         self.issues.upsert(IssueSummary(
             issue_id=issue_id, tenant_id=tenant_id, title=(raw_text or issue_id)[:120],
@@ -295,6 +301,7 @@ class EngineRuntime:
         advisories = self.advisory_client.get_advisories(plan).advisories if self.advisory_client else None
         policy = self.policy_engine.evaluate_plan(plan, env, llm_advisories=advisories)
         eval_plan = policy.evaluated_plan
+        from api.routes_plans import GLOBAL_PLAN_REGISTRY
         GLOBAL_PLAN_REGISTRY.register_plan(issue_id, eval_plan, tenant_id, requester_id)
         self.issues.update(tenant_id, issue_id, state=EngineStateEnum.POLICY_EVALUATED.value)
         self._audit(AuditEventTypeEnum.POLICY_EVALUATED, issue_id, tenant_id, "a4_policy", {

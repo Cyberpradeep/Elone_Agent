@@ -13,7 +13,7 @@ import uuid
 from typing import Any, Optional
 
 # pyrefly: ignore [missing-import]
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import Depends, FastAPI, UploadFile, File, Form, HTTPException
 # pyrefly: ignore [missing-import]
 from fastapi.responses import StreamingResponse
 # pyrefly: ignore [missing-import]
@@ -48,6 +48,12 @@ UPLOAD_DIR = os.path.join(KB_DIR, "_uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 app = FastAPI(title="EloneAgent API")
+
+
+def _require_legacy_prototype_enabled() -> None:
+    """Fail closed: legacy unauthenticated prototype routes are disabled by default (PR-18)."""
+    if os.getenv("ELONE_ALLOW_UNSAFE_LEGACY", "false").lower() != "true":
+        raise HTTPException(status_code=410, detail="LEGACY_ROUTE_DISABLED: Use authenticated /api/v1 endpoints.")
 
 
 
@@ -251,7 +257,7 @@ def _start_run(thread_id: str, kickoff: Any) -> Run:
     return run
 
 
-@app.post("/api/tickets")
+@app.post("/api/tickets", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def create_ticket(body: NewTicketBody):
     thread_id = f"AGT-{uuid.uuid4().hex[:12]}"
 
@@ -337,7 +343,7 @@ def get_ticket_state(thread_id: str):
     raise HTTPException(status_code=404, detail="Unknown thread_id")
 
 
-@app.post("/api/tickets/{thread_id}/clarify")
+@app.post("/api/tickets/{thread_id}/clarify", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def clarify_ticket(thread_id: str, body: ClarifyBody):
     config = _config(thread_id)
     snap = graph.get_state(config)
@@ -410,7 +416,7 @@ def _apply_step_edits(plan: dict, edited: list[dict]) -> tuple[dict, list[str]]:
     return updated, notes
 
 
-@app.post("/api/tickets/{thread_id}/approve")
+@app.post("/api/tickets/{thread_id}/approve", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def approve_ticket(thread_id: str, body: Optional[ApproveBody] = None):
     config = _config(thread_id)
     snap = graph.get_state(config)
@@ -439,7 +445,7 @@ def approve_ticket(thread_id: str, body: Optional[ApproveBody] = None):
     return _serialize(thread_id, graph.get_state(config))
 
 
-@app.post("/api/tickets/{thread_id}/reject")
+@app.post("/api/tickets/{thread_id}/reject", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def reject_ticket(thread_id: str, body: RejectBody):
     config = _config(thread_id)
     snap = graph.get_state(config)
@@ -667,7 +673,7 @@ def get_catalog():
     return {"providers": PROVIDER_NAMES, "tools": TOOL_CATALOG}
 
 
-@app.post("/api/ingestion/upload")
+@app.post("/api/ingestion/upload", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def upload_sop(
     file: UploadFile = File(...),
     category: str = Form("Access Management"),
@@ -733,7 +739,7 @@ def _revalidate(body: ReviewBody) -> tuple[list[dict], list[str], bool]:
     return steps, plan_level_errors, valid
 
 
-@app.post("/api/ingestion/jobs/{job_id}/revalidate")
+@app.post("/api/ingestion/jobs/{job_id}/revalidate", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def revalidate_job(job_id: str, body: ReviewBody):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
@@ -744,7 +750,7 @@ def revalidate_job(job_id: str, body: ReviewBody):
     return {"steps": steps, "plan_errors": plan_level_errors, "valid": valid}
 
 
-@app.post("/api/ingestion/jobs/{job_id}/confirm")
+@app.post("/api/ingestion/jobs/{job_id}/confirm", dependencies=[Depends(_require_legacy_prototype_enabled)])
 def confirm_job(job_id: str, body: ReviewBody):
     with JOBS_LOCK:
         job = JOBS.get(job_id)
