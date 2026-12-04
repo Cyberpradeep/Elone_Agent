@@ -115,14 +115,6 @@ class RealExecutorBridge:
             logger.exception("Audit store failed for run %s step %s", run_id, step_number)
             return False
 
-    def _run_id(self, context: Optional[Any]) -> str:
-        """Return only an explicitly supplied run id, never a default."""
-        if isinstance(context, dict) and context.get("run_id"):
-            return str(context["run_id"])
-        if isinstance(context, StepContext) and context.run_id:
-            return str(context.run_id)
-        return ""
-
     def _resolve_context(self, context: Optional[Any], step: ExecutionStep) -> tuple[Optional[StepContext], Optional[str]]:
         """Resolve identity and discovery only from explicit context or set_run_context."""
         if isinstance(context, StepContext):
@@ -320,27 +312,6 @@ class RealExecutorBridge:
             "trace_id": trace_id,
         }
 
-    def _release_acquired_for_step(self, run_id: str, resource_key: Optional[str]) -> None:
-        """Release only bridge-owned leases associated with the completed step."""
-        if not resource_key:
-            return
-        with self._lock:
-            leases = list(self._acquired_leases.get(run_id, []))
-        remaining = []
-        for lease in leases:
-            if lease.resource_key == resource_key:
-                try:
-                    self.locks.release(lease)
-                except Exception:
-                    logger.exception("Failed to release lease for run %s resource %s", run_id, resource_key)
-            else:
-                remaining.append(lease)
-        with self._lock:
-            if remaining:
-                self._acquired_leases[run_id] = remaining
-            else:
-                self._acquired_leases.pop(run_id, None)
-
     def _failed_result(self, step_number: int, tool_name: str, operation: str, error: str,
                        message: str, trace_id: str, started: float,
                        outcome_unknown: bool) -> Dict[str, Any]:
@@ -414,7 +385,7 @@ class RealExecutorBridge:
             passed = False
         elif self.verifier is None:
             real_status = "INCONCLUSIVE"
-            evidence: Dict[str, Any] = {}
+            evidence = {}
             message = "Verifier unavailable"
             passed = False
         else:
