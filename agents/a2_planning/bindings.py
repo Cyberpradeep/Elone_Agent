@@ -133,3 +133,22 @@ class BindingRegistry:
             process_owner_approver="lead_ops@northwind.com", security_reviewer_approver="sec_reviewer@northwind.com",
             binding_hash=h2,
         ))
+
+        # SOP-NET-006: DNS Resolution Remediation (INC-2042)
+        net_specs = [
+            (1, "nslookup", [
+                ParameterBinding(param_name="target", source=ParameterSourceEnum.SOP_CONSTANT, source_key="target", static_value="gateway.local"),
+                ParameterBinding(param_name="target_host", source=ParameterSourceEnum.TICKET_ENTITY, source_key="hostname"),
+            ]),
+            (2, "flush_dns", [
+                ParameterBinding(param_name="target_host", source=ParameterSourceEnum.TICKET_ENTITY, source_key="hostname"),
+            ]),
+        ]
+        for step_num, op, params in net_specs:
+            h = compute_binding_hash("SOP-NET-006", "1.0.0", step_num, "winrm_jea", op, params, "lead_ops@northwind.com", "sec_reviewer@northwind.com")
+            self.register(StepBinding(
+                sop_id="SOP-NET-006", sop_version="1.0.0", step_number=step_num, tool_name="winrm_jea",
+                operation=op, parameter_bindings=params,
+                process_owner_approver="lead_ops@northwind.com", security_reviewer_approver="sec_reviewer@northwind.com",
+                binding_hash=h,
+            ))
