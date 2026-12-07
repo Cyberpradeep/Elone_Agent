@@ -176,6 +176,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 /* Track A & Controls */
 .track-a { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--surface); }
 .controls-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.controls-bar input, .controls-bar select { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
 .danger-btn { color: var(--bad); border-color: var(--bad); }
 
 /* Result popup */

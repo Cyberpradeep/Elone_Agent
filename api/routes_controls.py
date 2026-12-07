@@ -111,11 +111,14 @@ async def start_run(body: StartRunBody, issue_id: str = ISSUE_PATH, user: Authen
     existing = find_issue_tenant(rt, issue_id, user.tenant_id)
     if existing and existing != user.tenant_id:
         verify_tenant_access(user, existing)
-    res = rt.start_run(
-        issue_id=issue_id, tenant_id=user.tenant_id, raw_text=body.raw_text, priority=body.priority,
-        source=body.source, customer_email=body.customer_email, requested_mode=body.requested_mode,
-        requester_id=user.user_id, requester_clearance=user.clearance,
-    )
+    try:
+        res = rt.start_run(
+            issue_id=issue_id, tenant_id=user.tenant_id, raw_text=body.raw_text, priority=body.priority,
+            source=body.source, customer_email=body.customer_email, requested_mode=body.requested_mode,
+            requester_id=user.user_id, requester_clearance=user.clearance,
+        )
+    except UnqualifiedAutonomyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     with _LOCK:
         _RUN_RESULTS[(user.tenant_id, issue_id)] = res
     return _serialize_result(res)
@@ -126,7 +129,8 @@ async def switch_run_mode(body: ModeSwitchBody, issue_id: str = ISSUE_PATH, user
     _require_role_clearance(user, START_ROLES, 2, "MODE_CHANGE_FORBIDDEN")
     _ensure_owner(rt, user, issue_id)
     prev = get_run_result(user.tenant_id, issue_id)
-    sop_id = body.sop_id or (prev.plan.sop.sop_id if prev and prev.plan else "SOP-GEN-000")
+    summary = rt.issues.get(user.tenant_id, issue_id)
+    sop_id = body.sop_id or (prev.plan.sop.sop_id if prev and prev.plan else (summary.sop_id if summary and summary.sop_id else "SOP-GEN-000"))
     env = prev.environment if prev else body.environment
     try:
         effective, reason = rt.mode_router.resolve_mode(sop_id, body.mode, env)
@@ -135,6 +139,7 @@ async def switch_run_mode(body: ModeSwitchBody, issue_id: str = ISSUE_PATH, user
     ctx = rt._runs.get((user.tenant_id, issue_id))
     if ctx is not None:
         ctx.effective_mode = effective
+    rt.issues.update(user.tenant_id, issue_id, mode=effective.value)
     return {"issue_id": issue_id, "sop_id": sop_id, "environment": env.value, "effective_mode": effective.value, "reason": reason}
 
 

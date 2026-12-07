@@ -45,6 +45,21 @@ class RejectionSubmissionBody(BaseModel):
     reason: str = Field(..., min_length=3)
 
 
+def _record_approval_audit(issue_id: str, tenant_id: str, event_name: str, actor: str, payload: Dict[str, Any], reject_state: bool = False) -> None:
+    try:
+        from api.routes_controls import _RUNTIME
+        from contracts.audit import AuditEventTypeEnum
+        from contracts.state import EngineStateEnum
+        if _RUNTIME is None:
+            return
+        _RUNTIME.audit_store.record(AuditEventTypeEnum(event_name), issue_id, tenant_id, actor, payload)
+        if reject_state:
+            _RUNTIME.issues.update(tenant_id, issue_id, state=EngineStateEnum.STOPPED_REJECTED.value)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Approval audit sync failed: %s", exc)
+
+
 def _get_or_create_request(plan: ExecutionPlan, requester_id: str):
     """Resolve active approval request for plan or create new one."""
     with GLOBAL_APPROVAL_MANAGER._lock:
@@ -91,6 +106,9 @@ async def approve_execution_plan(
             approver_id=current_user.user_id,
             approver_roles=current_user.roles,
         )
+        _record_approval_audit(issue_id, entry["tenant_id"], "APPROVAL_GRANTED", current_user.user_id, {
+            "request_id": req.request_id, "roles": list(current_user.roles), "plan_hash": plan.plan_hash,
+        })
         return {
             "issue_id": issue_id,
             "plan_hash": plan.plan_hash,
@@ -142,6 +160,9 @@ async def reject_execution_plan(
         rejecter_id=current_user.user_id,
         reason=body.reason,
     )
+    _record_approval_audit(issue_id, entry["tenant_id"], "APPROVAL_REJECTED", current_user.user_id, {
+        "request_id": req.request_id, "reason": body.reason,
+    }, reject_state=True)
     return {
         "issue_id": issue_id,
         "plan_hash": plan.plan_hash,
