@@ -156,6 +156,12 @@ def test_mode_switch_kill_switch_and_controls(api_env):
         headers=op,
     ).status_code == 200
 
+    # Pre-execution snapshot report & missing issue 404
+    assert client.get("/api/v1/reports/INC-9999", headers=op).status_code == 404
+    snap = client.get("/api/v1/reports/INC-2051", headers=op)
+    assert snap.status_code == 200
+    assert snap.json()["final_status"] == "BLOCKED"
+
     # Strict ModeRouter blocks unqualified POLICY_BASED promotion switch
     assert client.post(
         "/api/v1/runs/INC-2051/mode",

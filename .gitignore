@@ -110,7 +110,18 @@ gemini_monitor/daily_usage.json
 gemini_monitor/*.tmp
 
 # -----------------------------------------------------------------------------
-# Console UI (B10)
+# Console UI & Playwright E2E
 # -----------------------------------------------------------------------------
 ui/node_modules/
 ui/dist/
+ui/test-results/
+ui/playwright-report/
+ui/blob-report/
+ui/playwright/.cache/
+
+# -----------------------------------------------------------------------------
+# Local Scratch PDFs & Runtime Knowledge Base
+# -----------------------------------------------------------------------------
+SOP Execution Engine Team Work Plan (1).pdf
+SOP_Execution_Engine_Plain_English_Guide.pdf
+knowledge_base/
