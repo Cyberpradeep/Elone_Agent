@@ -168,3 +168,30 @@ def test_per_environment_autonomy_and_two_approval_promotion():
     assert demoted.is_qualified is False
     assert demoted.is_promoted is False
     assert demoted.active_mode == ExecutionModeEnum.SUPERVISED
+
+
+def test_approval_engine_and_invalidation_edge_branches():
+    """Cover missing approvers, missing request IDs, and no-op/multi-reason invalidation branches."""
+    from approvals.engine import ApprovalNotFoundError, validate_approver_role_limits
+
+    with pytest.raises(RoleLimitExceededError, match="no valid roles"):
+        validate_approver_role_limits([], risk_level=3)
+
+    mgr = ApprovalManager()
+    with pytest.raises(ApprovalNotFoundError):
+        mgr.submit_approval("REQ-NONEXISTENT", approver_id="op-2")
+    with pytest.raises(ApprovalNotFoundError):
+        mgr.reject_request("REQ-NONEXISTENT", rejecter_id="op-2", reason="Invalid")
+
+    plan1 = _sample_plan("INC-4020", RiskLevelEnum.LEVEL_3_HIGH_MUTATION)
+    req1 = mgr.create_request(plan1, requester_id="user-req")
+    # No reason flags -> no-op
+    assert invalidate_on_change(mgr, old_plan_hash=plan1.plan_hash) == []
+    # Invalidate with non-matching hash alongside matching hash
+    assert invalidate_on_change(mgr, old_plan_hash="other-hash", sop_changed=True) == []
+    invalidated = invalidate_on_change(
+        mgr, old_plan_hash=plan1.plan_hash, new_plan_hash="new-hash", sop_changed=True
+    )
+    assert invalidated == [req1.request_id]
+    # Escalator skips already invalidated (non-PENDING) request
+    assert ApprovalEscalator(mgr, escalation_after_minutes=0).scan_and_escalate() == []

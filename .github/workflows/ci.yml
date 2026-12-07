@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev-execution]
+  pull_request:
+    branches: [main, dev-execution]
+
+jobs:
+  backend-tests-and-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest-cov bandit pip-audit
+
+      - name: Run pytest with coverage gate (>= 85%)
+        run: |
+          pytest \
+            tests/audit tests/cache tests/console tests/contract tests/discovery \
+            tests/execution tests/verification tests/orchestrator tests/events \
+            tests/tools tests/security tests/integration tests/golden \
+            tests/test_intake.py \
+            --ignore=tests/tools/test_testlab_live.py \
+            --cov=agents --cov=approvals --cov=audit --cov=autonomy \
+            --cov=cache --cov=contracts --cov=events --cov=hub_client \
+            --cov=hub_security --cov=orchestrator --cov=tools --cov=api \
+            --cov-report=term-missing --cov-fail-under=85
+
+      - name: Run security static scan (bandit)
+        run: |
+          bandit -r api approvals agents/a1_understanding agents/a2_planning agents/a4_policy autonomy hub_client hub_security orchestrator -ll
+
+      - name: Run dependency vulnerability audit (pip-audit)
+        run: pip-audit
+
+  ui-and-playwright-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install Python and Node dependencies
+        run: |
+          pip install -r requirements.txt
+          cd ui && npm ci
+
+      - name: Run Vitest unit tests & Vite build
+        run: |
+          cd ui
+          npm test -- --run
+          npm run build
+
+      - name: Install Playwright Chromium & run E2E suite
+        run: |
+          cd ui
+          npx playwright install chromium --with-deps
+          npm run test:e2e
