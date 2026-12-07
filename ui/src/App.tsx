@@ -23,6 +23,7 @@ const TABS = [
   { id: "audit", label: "Audit trail" },
   { id: "report", label: "Report", trackA: true },
   { id: "autonomy", label: "Autonomy", trackA: true },
+  { id: "how", label: "How it works" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -86,7 +87,18 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   const stream = useEventStream(issueId ? api.streamUrl(issueId) : null, api.token);
 
   const verify = useCallback(() => api.verifyChain(issueId as string), [api, issueId]);
-  const approve = useCallback(async (h: string, c?: string) => { await api.approvePlan(issueId!, h, c); approvals.refresh(); issues.refresh(); }, [api, issueId, approvals, issues]);
+  const approve = useCallback(async (h: string, c?: string) => {
+    const res = await api.approvePlan(issueId!, h, c);
+    if (res.is_authorized && api.resumeRun) {
+      try {
+        await api.resumeRun(issueId!);
+      } catch (err) {
+        console.warn("Resume after approval deferred", err);
+      }
+    }
+    approvals.refresh();
+    issues.refresh();
+  }, [api, issueId, approvals, issues]);
   const reject = useCallback(async (h: string, r: string) => { await api.rejectPlan(issueId!, h, r); approvals.refresh(); issues.refresh(); }, [api, issueId, approvals, issues]);
   const promote = useCallback(async (s: string, e: string) => { const res = await api.promoteAutonomy(s, e); scorecards.refresh(); return res; }, [api, scorecards]);
   const showPopup = useMemo(
@@ -108,7 +120,7 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
 
       <main className="centre">
         <StateStrip state={issue?.state ?? null} />
-        <RunControls api={api} issueId={issueId} currentMode={issue?.mode ?? null} onRefresh={issues.refresh} />
+        <RunControls api={api} issueId={issueId} issueTitle={issue?.title ?? null} currentMode={issue?.mode ?? null} onRefresh={issues.refresh} />
         <div role="tablist" className="tabs" aria-label="Run views">
           {TABS.map((t) => (
             <button
@@ -124,7 +136,7 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           ))}
         </div>
         <div role="tabpanel" className="tab-panel">
-          {!issueId && <p className="muted">Select an issue.</p>}
+          {!issueId && tab !== "autonomy" && tab !== "how" && <p className="muted">Select an issue.</p>}
           {issueId && tab === "terminal" && (
             <LiveTerminal items={stream.items} status={stream.status} missedEvents={stream.missedEvents} />
           )}
@@ -135,6 +147,17 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           {issueId && tab === "plan" && <ExecutionPlanTab plan={plan.data} approvals={approvals.data} error={plan.error} onApprove={approve} onReject={reject} />}
           {issueId && tab === "report" && <ReportTab report={report.data} error={report.error} />}
           {tab === "autonomy" && <AutonomyTab data={scorecards.data} error={scorecards.error} onPromote={promote} />}
+          {tab === "how" && (
+            <section className="track-a" aria-label="How it works">
+              <h3>Flow &amp; Safety Guarantees</h3>
+              <ol>
+                <li><strong>A1 Intake &amp; Hub Verification:</strong> Scans ticket text for injections/secrets, matches a signed Hub SOP (Ed25519 + SHA-256 + clearance check).</li>
+                <li><strong>A2 Planner &amp; A3 Discovery:</strong> Builds an immutable <code className="mono">plan_hash</code> from dual-approved tool bindings and checks CMDB env (<code className="mono">TEST</code> / <code className="mono">PROD</code>) &amp; locks.</li>
+                <li><strong>A4 Policy &amp; A8 Approval Gate:</strong> Elevates <code className="mono">PROD</code> risk +1; enforces separation of duties, role caps, and dual L4 sign-off before execution.</li>
+                <li><strong>A5 Execution &amp; A6 Verification:</strong> Checks Kill Switch &amp; Hub status before mutations, verifies independently, and logs a tamper-evident hash-chained audit report.</li>
+              </ol>
+            </section>
+          )}
         </div>
       </main>
 

@@ -5,7 +5,7 @@ discovery, locks, execution, verification, audit, evidence, and reporting into o
 fail-closed runtime without modifying Track B internals.
 """
 
-import re, uuid
+import logging, re, uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
@@ -187,6 +187,7 @@ class EngineRuntime:
         return ToolDiscovery(self.registry, self._cmdb_for(tenant_id), self.locks)
 
     def _audit(self, event_type: AuditEventTypeEnum, issue_id: str, tenant_id: str, actor: str, payload: Dict[str, Any]) -> None:
+        logging.getLogger(__name__).info("[%s] issue=%s actor=%s %s", event_type.value, issue_id, actor, payload)
         self.audit_store.record(event_type, issue_id, tenant_id, actor, payload)
 
     def _is_killed(self, tenant_id: str, issue_id: str) -> bool:

@@ -113,9 +113,13 @@ describe("Track A components", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request Human" }));
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     fireEvent.click(screen.getByRole("button", { name: "Kill Switch" }));
+    fireEvent.change(screen.getByLabelText("New issue ID"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Custom ticket description"), { target: { value: "Spooler down on PRN-SRV-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit Ticket" }));
 
     await waitFor(() => expect(api.engageKillSwitch).toHaveBeenCalledTimes(1));
     expect(api.startRun).toHaveBeenCalledWith("INC-2041", "Remediate INC-2041", "SUPERVISED");
+    expect(api.startRun).toHaveBeenCalledWith("INC-2060", "Spooler down on PRN-SRV-01", "SHADOW");
     expect(api.switchMode).toHaveBeenCalledWith("INC-2041", "SHADOW");
     expect(api.pauseRun).toHaveBeenCalledWith("INC-2041");
     expect(api.resumeRun).toHaveBeenCalledWith("INC-2041");
