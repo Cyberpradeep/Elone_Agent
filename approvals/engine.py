@@ -264,11 +264,10 @@ class ApprovalManager:
             return self._records.get(request_id)
 
     def is_execution_authorized(self, plan_hash: str) -> bool:
-        """Check if an active, approved ApprovalRecord exists for this exact plan_hash."""
+        """Check if the latest active ApprovalRecord for this plan_hash is APPROVED."""
         with self._lock:
-            for req_id, req in self._requests.items():
+            for req_id, req in reversed(list(self._requests.items())):
                 if req.plan_hash == plan_hash:
                     rec = self._records.get(req_id)
-                    if rec and rec.status == ApprovalStatusEnum.APPROVED:
-                        return True
+                    return bool(rec and rec.status == ApprovalStatusEnum.APPROVED)
             return False

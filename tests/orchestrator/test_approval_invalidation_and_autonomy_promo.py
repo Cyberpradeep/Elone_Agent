@@ -42,6 +42,7 @@ def _sample_plan(issue_id: str = "INC-4001", risk: RiskLevelEnum = RiskLevelEnum
 
 def test_role_limits_and_clearance_enforcement():
     mgr = ApprovalManager()
+    assert mgr.is_execution_authorized("nonexistent-hash") is False
     l3_plan = _sample_plan("INC-4001", RiskLevelEnum.LEVEL_3_HIGH_MUTATION)
     req3 = mgr.create_request(l3_plan, requester_id="user-req", required_clearance="CONFIDENTIAL")
 
@@ -96,6 +97,7 @@ def test_api_blocks_agent_or_operator_on_level_4():
 
 def test_approval_auto_invalidation_and_escalation():
     mgr = ApprovalManager()
+    assert mgr.is_execution_authorized("nonexistent-hash") is False
     plan = _sample_plan("INC-4010", RiskLevelEnum.LEVEL_3_HIGH_MUTATION)
     req = mgr.create_request(plan, requester_id="user-req")
 
@@ -178,6 +180,7 @@ def test_approval_engine_and_invalidation_edge_branches():
         validate_approver_role_limits([], risk_level=3)
 
     mgr = ApprovalManager()
+    assert mgr.is_execution_authorized("nonexistent-hash") is False
     with pytest.raises(ApprovalNotFoundError):
         mgr.submit_approval("REQ-NONEXISTENT", approver_id="op-2")
     with pytest.raises(ApprovalNotFoundError):

@@ -350,7 +350,8 @@ class EngineRuntime:
         self._audit(AuditEventTypeEnum.APPROVAL_GRANTED, issue_id, tenant_id, approver_id, {
             "request_id": ctx.approval_request.request_id, "roles": list(approver_roles), "plan_hash": ctx.plan.plan_hash,
         })
-        if not self.approval_manager.is_execution_authorized(ctx.plan.plan_hash):
+        rec = self.approval_manager.get_record(ctx.approval_request.request_id)
+        if not rec or rec.status.value != "APPROVED":
             ctx.approval_request = self.approval_manager.get_request(ctx.approval_request.request_id)
             return self._ctx_result(ctx, EngineStateEnum.AWAITING_APPROVAL)
         return self._execute_and_finalize(ctx)

@@ -60,9 +60,23 @@ def _record_approval_audit(issue_id: str, tenant_id: str, event_name: str, actor
         logging.getLogger(__name__).warning("Approval audit sync failed: %s", exc)
 
 
-def _get_or_create_request(plan: ExecutionPlan, requester_id: str):
-    """Resolve active (non-invalidated) approval request for plan or create new one."""
+def _get_or_create_request(
+    plan: ExecutionPlan,
+    requester_id: str,
+    issue_id: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+):
+    """Resolve active run-scoped (or non-invalidated) approval request for plan."""
     from contracts.approval import ApprovalStatusEnum
+
+    try:
+        from api.routes_controls import _RUNTIME
+        if _RUNTIME is not None and issue_id and tenant_id:
+            ctx = _RUNTIME._runs.get((tenant_id, issue_id))
+            if ctx is not None and ctx.approval_request is not None and ctx.plan.plan_hash == plan.plan_hash:
+                return ctx.approval_request
+    except Exception:
+        pass
 
     with GLOBAL_APPROVAL_MANAGER._lock:
         for r_id, req in reversed(list(GLOBAL_APPROVAL_MANAGER._requests.items())):
@@ -96,7 +110,7 @@ async def approve_execution_plan(
             detail=f"PLAN_HASH_MISMATCH: Provided plan_hash does not match active plan for '{issue_id}'",
         )
 
-    req = _get_or_create_request(plan, entry["requester_id"])
+    req = _get_or_create_request(plan, entry["requester_id"], issue_id=issue_id, tenant_id=entry["tenant_id"])
 
     if current_user.clearance < req.risk_level:
         raise HTTPException(
@@ -158,7 +172,7 @@ async def reject_execution_plan(
             detail="PLAN_HASH_MISMATCH: Provided plan_hash does not match active plan",
         )
 
-    req = _get_or_create_request(plan, entry["requester_id"])
+    req = _get_or_create_request(plan, entry["requester_id"], issue_id=issue_id, tenant_id=entry["tenant_id"])
     record = GLOBAL_APPROVAL_MANAGER.reject_request(
         request_id=req.request_id,
         rejecter_id=current_user.user_id,
@@ -187,7 +201,7 @@ async def get_plan_approvals(
 
     verify_tenant_access(current_user, entry["tenant_id"])
     plan: ExecutionPlan = entry["plan"]
-    req = _get_or_create_request(plan, entry["requester_id"])
+    req = _get_or_create_request(plan, entry["requester_id"], issue_id=issue_id, tenant_id=entry["tenant_id"])
     record = GLOBAL_APPROVAL_MANAGER.get_record(req.request_id)
 
     return {
@@ -195,5 +209,5 @@ async def get_plan_approvals(
         "plan_hash": plan.plan_hash,
         "request": req.model_dump(mode="json"),
         "record": record.model_dump(mode="json") if record else None,
-        "is_authorized": GLOBAL_APPROVAL_MANAGER.is_execution_authorized(plan.plan_hash),
+        "is_authorized": bool(record and record.status.value == "APPROVED"),
     }

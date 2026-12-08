@@ -159,8 +159,10 @@ async def resume_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depen
     if ctx is None:
         raise HTTPException(status_code=409, detail="NO_ACTIVE_RUN_CONTEXT")
     if ctx.approval_request is not None:
-        authorized = rt.approval_manager.is_execution_authorized(ctx.plan.plan_hash) or GLOBAL_APPROVAL_MANAGER.is_execution_authorized(ctx.plan.plan_hash)
-        if not authorized:
+        from contracts.approval import ApprovalStatusEnum
+        req_id = ctx.approval_request.request_id
+        rec = rt.approval_manager.get_record(req_id) or GLOBAL_APPROVAL_MANAGER.get_record(req_id)
+        if not rec or rec.status != ApprovalStatusEnum.APPROVED:
             raise HTTPException(status_code=409, detail="APPROVAL_REQUIRED_BEFORE_RESUME")
     res = rt.resume_paused(issue_id, user.tenant_id)
     with _LOCK:

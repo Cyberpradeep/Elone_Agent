@@ -265,3 +265,22 @@ def test_reset_invalidates_prior_approval_and_allows_reapproval(api_env):
 
     assert client.post("/api/v1/plans/INC-2042/approve", json={"plan_hash": plan_hash}, headers=op2).status_code == 200
     assert client.post("/api/v1/runs/INC-2042/resume", headers=op2).json()["workflow_state"] == "COMPLETED"
+
+
+def test_two_issues_with_identical_plan_hash_have_isolated_approvals(api_env):
+    """Submitting a second ticket with the exact same SOP & host must not inherit Run #1's approval."""
+    client, _, _, _ = api_env
+    op1 = _auth("op.1", ["operator"], clearance=3)
+    op2 = _auth("op.2", ["operator"], clearance=3)
+
+    s1 = client.post("/api/v1/runs/INC-2042/start", json={"raw_text": "DNS resolution failing on WKS-0142", "requested_mode": "SUPERVISED"}, headers=op1)
+    plan_hash = s1.json()["plan_hash"]
+    assert client.post("/api/v1/plans/INC-2042/approve", json={"plan_hash": plan_hash}, headers=op2).status_code == 200
+    assert client.post("/api/v1/runs/INC-2042/resume", headers=op2).json()["workflow_state"] == "COMPLETED"
+
+    s2 = client.post("/api/v1/runs/INC-2060/start", json={"raw_text": "DNS resolution failing on WKS-0142", "requested_mode": "SUPERVISED"}, headers=op1)
+    assert s2.status_code == 200 and s2.json()["plan_hash"] == plan_hash
+    gate2 = client.get("/api/v1/plans/INC-2060/approvals", headers=op2).json()
+    assert gate2["is_authorized"] is False
+    assert gate2["record"]["status"] == "PENDING"
+    assert gate2["record"]["approver_ids"] == []
