@@ -29,7 +29,7 @@ _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*(entities|variables)\.([A-Za-z0-9_.-]+)\s
 _READONLY_COMMAND_ROOTS = {
     "test-connection", "test-netconnection", "ping", "tracert", "traceroute",
     "nslookup", "ipconfig", "ifconfig", "netstat", "dig", "host", "resolve-dnsname",
-    "get-service", "get-process", "tasklist", "query", "find", "findstr",
+    "get-service", "get-process", "tasklist", "reg", "query", "find", "findstr",
     "get-eventlog", "get-winevent", "get-hotfix", "get-wmiobject", "get-ciminstance",
     "whoami", "id", "hostname", "uname", "uptime", "systeminfo", "gpresult",
     "get-aduser", "get-adcomputer", "get-adgroup", "dsquery", "get-netadapter",

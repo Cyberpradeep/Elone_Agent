@@ -16,6 +16,7 @@ from tools.adapters.real.config import (
     require_test_lab_mode,
 )
 from tools.adapters.real.servicenow import ServiceNowAdapter
+from tools.adapters.real.shell_exec import RealShellExec
 from tools.adapters.real.winrm_jea import PSCommand, PSResult, PowerShellRunner, PypsrpRunner, WinRMJEAAdapter
 from tools.credentials.broker import CredentialBinding, CredentialBroker, CredentialKindEnum
 from tools.credentials.vault import HashiCorpVaultSource, SecretSource
@@ -67,6 +68,7 @@ __all__ = [
     "PSResult",
     "PowerShellRunner",
     "PypsrpRunner",
+    "RealShellExec",
     "ServiceNowAdapter",
     "ServiceNowConfig",
     "TestLabConfigError",

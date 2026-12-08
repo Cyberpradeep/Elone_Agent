@@ -17,46 +17,70 @@ ALLOWED_APPS_CSV_PATH = os.path.join(
 )
 
 
-def lookup_asset_by_identifier(identifier: str) -> dict | None:
-    """Looks up a device asset record from Asset Management - Sheet1.csv by email or emp_id.
-
-    Returns dict with keys:
-        emp_id, employee_name, email, device_id, target_os, hostname (DV_IP)
-    or None if no match found.
-    """
-    if not identifier or not os.path.exists(ASSET_CSV_PATH):
-        return None
-
-    clean_id = str(identifier).strip().lower()
-
+def list_all_assets(csv_path: str | None = None) -> list[dict]:
+    """Load normalized device/employee rows from Asset Management CSV."""
+    path = csv_path or ASSET_CSV_PATH
+    if not path or not os.path.exists(path):
+        return []
+    rows: list[dict] = []
     try:
-        with open(ASSET_CSV_PATH, mode="r", encoding="utf-8-sig") as f:
+        with open(path, mode="r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             for row in reader:
-                # Standardize keys (strip whitespace from headers)
                 clean_row = {k.strip(): (v.strip() if v else "") for k, v in row.items() if k}
-
-                emp_id = clean_row.get("EMP_ID", "").strip().lower()
-                emp_mail = clean_row.get("EMP_MAIL", "").strip().lower()
-
-                if clean_id == emp_id or clean_id == emp_mail:
-                    os_raw = clean_row.get("DV_OS", "windows").lower()
-                    target_os = "windows" if "win" in os_raw else "linux" if "linux" in os_raw else "macos"
-
-                    return {
-                        "emp_id": clean_row.get("EMP_ID", "").strip(),
-                        "employee_name": clean_row.get("EMP_NAME", "").strip(),
-                        "email": clean_row.get("EMP_MAIL", "").strip(),
-                        "device_id": clean_row.get("DV_ID", "").strip(),
-                        "target_os": target_os,
-                        "hostname": clean_row.get("DV_IP", "").strip(),  # Target IP for pywinrm
-                        "username": clean_row.get("DV_USER", "").strip(),
-                        "password": clean_row.get("DV_PASS", "").strip(),
-                    }
+                os_raw = clean_row.get("DV_OS", "windows").lower()
+                target_os = "windows" if "win" in os_raw else "linux" if "linux" in os_raw else "macos"
+                rows.append({
+                    "emp_id": clean_row.get("EMP_ID", "").strip(),
+                    "employee_name": clean_row.get("EMP_NAME", "").strip(),
+                    "email": clean_row.get("EMP_MAIL", "").strip(),
+                    "device_id": clean_row.get("DV_ID", "").strip(),
+                    "target_os": target_os,
+                    "hostname": clean_row.get("DV_IP", "").strip(),
+                    "username": clean_row.get("DV_USER", "").strip(),
+                    "password": clean_row.get("DV_PASS", "").strip(),
+                })
     except Exception as e:
-        print(f"[Warning] Asset lookup failed for {identifier}: {e}")
+        print(f"[Warning] Asset CSV load failed: {e}")
+    return rows
 
+
+def lookup_asset_by_identifier(identifier: str) -> dict | None:
+    """Look up a device asset record by emp_id, email, full/unique name, or hostname."""
+    if not identifier:
+        return None
+    clean_id = str(identifier).strip().lower()
+    if not clean_id:
+        return None
+    rows = list_all_assets()
+    for asset in rows:
+        if clean_id in (
+            asset["emp_id"].lower(),
+            asset["email"].lower(),
+            asset["employee_name"].lower(),
+            asset["hostname"].lower(),
+        ):
+            return dict(asset)
+    # Match unique first-name token if at least 4 chars
+    if len(clean_id) >= 4:
+        first_matches = [
+            asset for asset in rows
+            if asset["employee_name"] and asset["employee_name"].split()[0].lower() == clean_id
+        ]
+        if len(first_matches) == 1:
+            return dict(first_matches[0])
     return None
+
+
+def lookup_credentials_for_host(hostname: str) -> tuple[str | None, str | None]:
+    """Return (username, password) for an execution adapter targeting hostname."""
+    if not hostname:
+        return None, None
+    clean = hostname.strip().lower()
+    for asset in list_all_assets():
+        if asset["hostname"].strip().lower() == clean:
+            return asset.get("username") or None, asset.get("password") or None
+    return None, None
 
 
 def is_application_allowed(emp_id: str, app_or_exe: str) -> bool:
@@ -107,7 +131,7 @@ def extract_and_lookup_asset(ticket_raw: str, existing_entities: dict = None) ->
     entities = dict(existing_entities) if existing_entities else {}
 
     # 1. Try lookup from existing entities
-    search_keys = ["email", "emp_id", "employee_id"]
+    search_keys = ["email", "emp_id", "employee_id", "employee_name", "hostname"]
     for key in search_keys:
         val = entities.get(key)
         if val:
@@ -117,7 +141,7 @@ def extract_and_lookup_asset(ticket_raw: str, existing_entities: dict = None) ->
                 print(f"[AssetLookup] Found asset for {key}='{val}': {asset}")
                 return entities
 
-    # 2. Extract email from ticket_raw via regex
+    # 2. Extract email, emp_id, hostname, or employee name from ticket_raw
     if ticket_raw:
         email_match = re.search(r"[\w\.-]+@[\w\.-]+\.\w+", ticket_raw)
         if email_match:
@@ -128,7 +152,6 @@ def extract_and_lookup_asset(ticket_raw: str, existing_entities: dict = None) ->
                 print(f"[AssetLookup] Found asset for extracted email '{email}': {asset}")
                 return entities
 
-        # Extract emp_id (e.g. EL-001, EL-002)
         emp_match = re.search(r"\bEL-\d{3}\b", ticket_raw, re.IGNORECASE)
         if emp_match:
             emp_id = emp_match.group(0).upper()
@@ -137,6 +160,27 @@ def extract_and_lookup_asset(ticket_raw: str, existing_entities: dict = None) ->
                 entities.update(asset)
                 print(f"[AssetLookup] Found asset for extracted emp_id '{emp_id}': {asset}")
                 return entities
+
+        for asset in list_all_assets():
+            host = asset["hostname"]
+            if host and " " not in host and re.search(rf"\b{re.escape(host)}\b", ticket_raw, re.IGNORECASE):
+                entities.update(asset)
+                print(f"[AssetLookup] Found asset for extracted host '{host}': {asset}")
+                return entities
+
+        for asset in list_all_assets():
+            emp_name = asset["employee_name"]
+            if emp_name and len(emp_name) >= 4 and re.search(rf"\b{re.escape(emp_name)}\b", ticket_raw, re.IGNORECASE):
+                entities.update(asset)
+                print(f"[AssetLookup] Found asset for extracted name '{emp_name}': {asset}")
+                return entities
+            first = emp_name.split()[0] if emp_name else ""
+            if len(first) >= 4 and re.search(rf"\b{re.escape(first)}\b", ticket_raw, re.IGNORECASE):
+                matched = lookup_asset_by_identifier(first)
+                if matched:
+                    entities.update(matched)
+                    print(f"[AssetLookup] Found asset for extracted name '{first}': {matched}")
+                    return entities
 
     # Fallback default if not found
     if "hostname" not in entities:

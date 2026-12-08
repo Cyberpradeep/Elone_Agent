@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from dotenv import load_dotenv
 from agents.a1_understanding.classifier import build_live_a1_classifier  # noqa: E402
 from agents.a2_planning.bindings import BindingRegistry, compute_binding_hash  # noqa: E402
+from agents.a3_discovery.cmdb import pilot_and_asset_cmdb  # noqa: E402
 from api import (  # noqa: E402
     GLOBAL_APPROVAL_MANAGER,
     configure_engine_runtime,
@@ -38,7 +39,9 @@ from events.sse import get_event_bus  # noqa: E402
 from hub_client.mock_hub import MockHubService  # noqa: E402
 from hub_client.webhooks import HubWebhookReceiver  # noqa: E402
 from orchestrator.runtime import EngineRuntime  # noqa: E402
+from shared.asset_lookup import lookup_asset_by_identifier  # noqa: E402
 from tools.adapters.mock import build_mock_registry  # noqa: E402
+from tools.adapters.real.shell_exec import RealShellExec  # noqa: E402
 
 _DEFAULT_ENTITY_SAMPLES = {
     "hostname": "PRN-SRV-01",
@@ -53,14 +56,34 @@ _DEFAULT_ENTITY_SAMPLES = {
 }
 
 
-def _build_md_seed_issues(hub: MockHubService, loaded_ids: list[str]) -> list[tuple[str, str, str, str]]:
+def _resolve_default_samples(*, real_shell: bool) -> dict[str, str]:
+    samples = dict(_DEFAULT_ENTITY_SAMPLES)
+    if real_shell:
+        comp_name = os.environ.get("COMPUTERNAME", "").strip()
+        local_asset = lookup_asset_by_identifier(comp_name) if comp_name else None
+        if local_asset:
+            samples["hostname"] = local_asset["hostname"]
+            if local_asset.get("emp_id"):
+                samples["employee_id"] = local_asset["emp_id"]
+        elif comp_name:
+            samples["hostname"] = comp_name
+    return samples
+
+
+def _build_md_seed_issues(
+    hub: MockHubService,
+    loaded_ids: list[str],
+    *,
+    real_shell: bool = False,
+) -> list[tuple[str, str, str, str]]:
     """Build clickable sample issues in the left sidebar for every loaded .md SOP."""
     by_id = {item["sop_id"]: item for item in hub.list_sops(status="published", tenant_id=TENANT)}
+    samples = _resolve_default_samples(real_shell=real_shell)
     seeds = []
     for idx, sop_id in enumerate(loaded_ids, start=3101):
         info = by_id.get(sop_id) or {}
         req = [e for e in (info.get("required_entities") or []) if e not in {"ticket_id", "email"}]
-        entity_kv = ", ".join(f"{e}={_DEFAULT_ENTITY_SAMPLES.get(e, f'sample-{e}')}" for e in req)
+        entity_kv = ", ".join(f"{e}={samples.get(e, f'sample-{e}')}" for e in req)
         title_base = str(info.get("title") or sop_id)
         raw_prompt = f"{sop_id} ({entity_kv}) - {title_base}" if entity_kv else f"{sop_id}: {title_base}"
         seeds.append((f"INC-{idx}", raw_prompt[:200], "P2", sop_id))
@@ -106,12 +129,21 @@ def main() -> None:
     parser.add_argument("--md-dir", type=str, default=None, help="Directory of Ingestion .md + YAML SOP files to load into MockHubService")
     parser.add_argument("--md-only", action="store_true", help="Load only .md SOPs (omit the 4 built-in pilot SOPs)")
     parser.add_argument("--no-md", action="store_true", help="Skip auto-loading knowledge_base/sops .md playbooks")
+    parser.add_argument("--mock-shell", action="store_true", help="Simulate shell_exec commands in memory instead of running RealShellExec")
     args = parser.parse_args()
     load_dotenv()
 
     db = AuditDatabase(":memory:")
     audit, evidence, issues = SqliteAuditStore(db), EvidenceStore(db), IssueBoard()
     registry, _ = build_mock_registry(hang_seconds=0.1)
+    real_shell = not args.mock_shell
+    if real_shell:
+        registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
+    logging.getLogger("console").info(
+        "Shell execution mode: %s (solandra/email remain mock)",
+        "REAL (execution_tools.winrm_executor)" if real_shell else "MOCK",
+    )
+    cmdb = pilot_and_asset_cmdb(TENANT)
     bindings = _pilot_bindings()
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
@@ -132,13 +164,14 @@ def main() -> None:
     logging.getLogger("console").info("A1 triage mode: %s", "bounded-llm + BM25" if a1_classifier else "deterministic-only")
 
     rt = EngineRuntime(
-        hub_service=hub, registry=registry, db=db, audit_store=audit, evidence_store=evidence,
+        hub_service=hub, registry=registry, cmdb=cmdb, db=db, audit_store=audit, evidence_store=evidence,
         issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
+        call_timeout_seconds=None if real_shell else 1.0,
     )
     if not args.no_seed:
-        seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids)
+        seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids, real_shell=real_shell)
         for iid, title, prio, sop_id in seed_rows:
             issues.upsert(IssueSummary(issue_id=iid, tenant_id=TENANT, title=title, priority=prio, sop_id=sop_id, mode="SUPERVISED", state="RECEIVED"))
 

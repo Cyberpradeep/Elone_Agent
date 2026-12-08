@@ -1,0 +1,166 @@
+"""Tests for real Asset CSV CMDB loading, employee name lookup, and RealShellExec."""
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+from agents.a1_understanding.intake import intake_ticket
+from agents.a2_planning.bindings import BindingRegistry
+from agents.a3_discovery.cmdb import pilot_and_asset_cmdb
+from contracts.execution import InvocationOutcomeEnum
+from contracts.state import EngineStateEnum
+from contracts.verification import FinalStatusEnum
+from hub_client.mock_hub import MockHubService
+from orchestrator.runtime import EngineRuntime
+from shared.asset_lookup import extract_and_lookup_asset, lookup_asset_by_identifier
+from tools.adapters.mock import build_mock_registry
+from tools.adapters.real.shell_exec import RealShellExec
+
+TENANT = "tenant-northwind"
+
+
+def test_asset_lookup_supports_employee_name_and_hostname():
+    by_name = lookup_asset_by_identifier("Pradeep")
+    assert by_name is not None
+    assert by_name["emp_id"] == "EL-002"
+    assert by_name["hostname"] == "DESKTOP-O9HENH2"
+
+    by_host = lookup_asset_by_identifier("DESKTOP-O9HENH2")
+    assert by_host is not None
+    assert by_host["employee_name"] == "Pradeep"
+
+    extracted = extract_and_lookup_asset("Please unblock Code.exe for Pradeep")
+    assert extracted["emp_id"] == "EL-002"
+    assert extracted["hostname"] == "DESKTOP-O9HENH2"
+
+
+def test_pilot_and_asset_cmdb_loads_valid_csv_devices_and_skips_invalid():
+    cmdb = pilot_and_asset_cmdb(TENANT)
+    assert cmdb.lookup("PRN-SRV-01", TENANT) is not None
+    assert cmdb.lookup("DESKTOP-O9HENH2", TENANT) is not None
+    assert cmdb.lookup("DESKTOP-UI5FITD", TENANT) is not None
+    assert cmdb.lookup("Prabanjan", TENANT) is not None
+    assert cmdb.lookup("target machine", TENANT) is None
+
+
+def test_intake_scrubs_password_when_employee_matched_by_name():
+    hub = MockHubService(include_pilot_sops=True)
+    res = intake_ticket(
+        raw_text="Print spooler stuck for Pradeep on PRN-SRV-01",
+        tenant_id=TENANT,
+        issue_id="INC-5001",
+        hub_client=hub,
+    )
+    assert "password" not in res.issue.entities
+    assert res.issue.entities["employee_name"] == "Pradeep"
+    assert res.issue.entities["emp_id"] == "EL-002"
+
+
+def test_real_shell_exec_runs_real_local_command_and_blocks_injections():
+    registry, _ = build_mock_registry(hang_seconds=0.1)
+    registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
+
+    ok = registry.invoke(
+        "shell_exec",
+        "run_readonly",
+        {
+            "target_host": "localhost",
+            "command_template": "echo REAL_SHELL_OK",
+            "shell": "cmd",
+            "resolved_params": {},
+        },
+        timeout_seconds=15.0,
+    )
+    assert ok.outcome == InvocationOutcomeEnum.SUCCESS
+    assert ok.output["mode"] == "real"
+    assert ok.output["exit_code"] == 0
+    assert "REAL_SHELL_OK" in ok.output["stdout"]
+
+    blocked = registry.invoke(
+        "shell_exec",
+        "run_readonly",
+        {
+            "target_host": "localhost",
+            "command_template": 'tasklist /FI "IMAGENAME eq {{entities.executable}}"',
+            "shell": "powershell",
+            "resolved_params": {"executable": "Code.exe; calc.exe"},
+        },
+        timeout_seconds=15.0,
+    )
+    assert blocked.outcome == InvocationOutcomeEnum.FAILED
+    assert blocked.error_code == "UNSAFE_COMMAND_PARAMETER"
+
+
+def test_real_shell_exec_mutating_failure_and_transport_error():
+    fail_shell = RealShellExec(
+        winrm_runner=lambda **kw: {"exit_code": 5, "stdout": "", "stderr": "Access is denied"}
+    )
+    registry, _ = build_mock_registry(hang_seconds=0.1)
+    registry.register_adapter(fail_shell, granted_scopes={"shell.read", "shell.execute"})
+
+    res = registry.invoke(
+        "shell_exec",
+        "run_mutating",
+        {
+            "target_host": "localhost",
+            "command_template": "gpupdate /force",
+            "shell": "powershell",
+            "resolved_params": {},
+        },
+    )
+    assert res.outcome == InvocationOutcomeEnum.FAILED
+    assert res.error_code == "COMMAND_EXECUTION_FAILED"
+
+    err_shell = RealShellExec(
+        winrm_runner=lambda **kw: {"exit_code": -1, "stdout": "", "stderr": "WinRM error", "error": "timeout"}
+    )
+    registry.register_adapter(err_shell, granted_scopes={"shell.read", "shell.execute"})
+    res2 = registry.invoke(
+        "shell_exec",
+        "run_readonly",
+        {
+            "target_host": "localhost",
+            "command_template": "hostname",
+            "shell": "powershell",
+            "resolved_params": {},
+        },
+    )
+    assert res2.outcome == InvocationOutcomeEnum.FAILED
+    assert res2.error_code == "SHELL_TRANSPORT_ERROR"
+
+
+def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():
+    kb_sops = Path(__file__).resolve().parents[2] / "knowledge_base" / "sops"
+    if not kb_sops.exists():
+        return
+
+    hub = MockHubService(include_pilot_sops=False)
+    reg = BindingRegistry(register_defaults=False)
+    hub.load_markdown_directory(str(kb_sops), tenant_id=TENANT, binding_registry=reg)
+    registry, _ = build_mock_registry(hang_seconds=0.1)
+    registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
+
+    # Use current COMPUTERNAME if it differs from DESKTOP-O9HENH2; here run real cmd on local host
+    comp = os.environ.get("COMPUTERNAME", "DESKTOP-O9HENH2")
+    rt = EngineRuntime(
+        hub_service=hub,
+        registry=registry,
+        cmdb=pilot_and_asset_cmdb(TENANT),
+        binding_registry=reg,
+        call_timeout_seconds=None,
+    )
+    started = rt.start_run(
+        issue_id="INC-5100",
+        tenant_id=TENANT,
+        raw_text=f"SOP-L1-APP-001: Please unblock Code.exe for Pradeep on {comp}",
+    )
+    assert started.workflow_state == EngineStateEnum.AWAITING_APPROVAL
+    done = rt.approve_and_resume(
+        "INC-5100",
+        TENANT,
+        approver_id="op.1",
+        approver_roles=["operator"],
+        approver_clearance="RESTRICTED",
+    )
+    assert done.outcome.final_status == FinalStatusEnum.SUCCESS
+    assert all(r.output["mode"] == "real" for r in done.step_results)

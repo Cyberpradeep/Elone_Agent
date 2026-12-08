@@ -87,3 +87,46 @@ def synthetic_pilot_cmdb(tenant_id: str) -> InMemoryCmdb:
         ci("BKP-SRV-01", EnvironmentEnum.TEST, "server"),  # INC-2045
         ci("DC-01", EnvironmentEnum.PROD, "domain_controller", managed=False),  # Never touched by the engine
     ])
+
+
+def load_asset_csv_cmdb_records(
+    tenant_id: str,
+    csv_path: Optional[str] = None,
+) -> List[CmdbRecord]:
+    """Load valid host CIs from device_assests/Asset Management - Sheet1.csv."""
+    from shared.asset_lookup import list_all_assets
+
+    records: List[CmdbRecord] = []
+    seen: set[str] = set()
+    for asset in list_all_assets(csv_path):
+        host = (asset.get("hostname") or "").strip()
+        if not host or not re.match(HOSTNAME_PATTERN, host):
+            continue
+        low = host.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        os_norm: Literal["windows", "linux"] = "linux" if asset.get("target_os") == "linux" else "windows"
+        records.append(
+            CmdbRecord(
+                hostname=host,
+                tenant_id=tenant_id,
+                environment=EnvironmentEnum.DEV,
+                os=os_norm,
+                ci_class="workstation",
+                managed_by_engine=True,
+                owner_group="Asset CSV Inventory",
+            )
+        )
+    return records
+
+
+def pilot_and_asset_cmdb(
+    tenant_id: str,
+    csv_path: Optional[str] = None,
+) -> InMemoryCmdb:
+    """Combine synthetic pilot CIs with valid devices from Asset Management CSV."""
+    base_records = synthetic_pilot_cmdb(tenant_id).records_for(tenant_id)
+    known_hosts = {r.hostname.lower() for r in base_records}
+    extra = [r for r in load_asset_csv_cmdb_records(tenant_id, csv_path) if r.hostname.lower() not in known_hosts]
+    return InMemoryCmdb([*base_records, *extra])

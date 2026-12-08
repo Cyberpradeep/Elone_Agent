@@ -5,7 +5,6 @@ five demo scenarios (INC-2041 to INC-2045) and match the mock Hub SOPs.
 """
 
 from datetime import datetime
-import re
 from typing import Any, Dict, List, Optional
 
 from contracts.adapters import (
@@ -28,9 +27,9 @@ from contracts.adapters import (
     SolandraVerifyIdentityInput,
     TriggerPageInput,
 )
-from execution_tools.ast_sandbox import scan_commands_for_ast_threats
 from tools.adapters.base import AdapterError, RawReply
 from tools.adapters.mock.base import MockAdapter
+from tools.adapters.shell_common import render_and_validate_shell_command
 from tools.registry.specs import (
     BACKUP_API,
     EMAIL,
@@ -215,10 +214,6 @@ class MockPagerDuty(MockAdapter):
         )
 
 
-_SHELL_UNSAFE_RE = re.compile(r"[\r\n;&|`]|(?:\$\()")
-_TPL_RE = re.compile(r"\{\{\s*(?:entities|variables)\.([A-Za-z0-9_.-]+)\s*\}\}")
-
-
 class MockShellExec(MockAdapter):
     """Sandboxed mock adapter for AST-validated ingestion command steps."""
 
@@ -229,27 +224,7 @@ class MockShellExec(MockAdapter):
         self.service_states: Dict[str, str] = {}
 
     def _render_command(self, req: ShellExecInput) -> str:
-        params = dict(req.resolved_params)
-        if req.target_host and "hostname" not in params:
-            params["hostname"] = req.target_host
-
-        def _subst(match: re.Match) -> str:
-            key = match.group(1).strip()
-            if key not in params or params[key] is None:
-                return match.group(0)
-            val = str(params[key])
-            if _SHELL_UNSAFE_RE.search(val):
-                raise AdapterError(
-                    "UNSAFE_COMMAND_PARAMETER",
-                    f"Parameter '{key}' contains forbidden shell metacharacters",
-                )
-            return val
-
-        rendered = _TPL_RE.sub(_subst, req.command_template)
-        threats = scan_commands_for_ast_threats([rendered])
-        if threats:
-            raise AdapterError("SECURITY_SANDBOX_BLOCKED", str(threats[0].get("description")))
-        return rendered
+        return render_and_validate_shell_command(req)
 
     def _simulate(self, req: ShellExecInput, rendered: str) -> RawReply:
         for pattern, custom in self.scripted_outputs.items():
