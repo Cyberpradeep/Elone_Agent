@@ -75,11 +75,9 @@ def test_real_kb_sops_end_to_end_if_present():
     )
     assert res_app.workflow_state == EngineStateEnum.AWAITING_APPROVAL
     assert res_app.plan.sop.sop_id == "SOP-L1-APP-001"
-    done_app = rt.approve_and_resume(
-        "INC-3101", TENANT, approver_id="op.1", approver_roles=["operator"], approver_clearance="RESTRICTED"
-    )
+    done_app = _approve_both(rt, "INC-3101")
     assert done_app.outcome.final_status == FinalStatusEnum.SUCCESS
-    assert len(done_app.step_results) == 2
+    assert len(done_app.step_results) == 3
 
     # 2. Conditional command SOP: SOP-SOP_SERVER_DOWN_MU (Step 2 execute_if skips cleanly)
     res_srv = rt.start_run(

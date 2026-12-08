@@ -68,3 +68,19 @@ def test_messages_never_include_raw_payload_text():
 
 def test_bad_step_number_is_dropped():
     assert to_engine_event(_audit(T.STEP_STARTED, {"step_number": "x"})).step_number is None
+
+
+def test_tool_result_with_shell_mode_surfaces_mode_and_stdout():
+    inv = {
+        "tool_name": "shell_exec",
+        "operation": "run_readonly",
+        "outcome": "SUCCESS",
+        "started_at": "2026-11-24T09:00:00",
+        "finished_at": "2026-11-24T09:00:00.500000",
+        "output": {"mode": "real", "exit_code": 0, "stdout": "Code.exe 4120 Console"},
+        "evidence_ids": ["EVD-0123456789ab"],
+    }
+    e = to_engine_event(_audit(T.TOOL_INVOKED, {"step_number": 1, "phase": "result", "invocation": inv}))
+    assert "[real]" in e.message
+    assert "exit=0" in e.message
+    assert "Code.exe 4120 Console" in e.message

@@ -75,7 +75,14 @@ def to_engine_event(audit: AuditEvent) -> EngineEvent:
             outcome = str(inv.get("outcome"))
             status = OUTCOME_STATUS.get(outcome, S.INFO)
             code = f" {_safe(inv.get('error_code'))}" if inv.get("error_code") else ""
-            message = f"{_safe(inv.get('tool_name'))}.{_safe(inv.get('operation'))} -> {_safe(outcome)}{code}"
+            out = inv.get("output") if isinstance(inv.get("output"), dict) else None
+            mode_tag = f" [{_safe(out['mode'], 16)}]" if out and out.get("mode") else ""
+            detail = ""
+            if out and out.get("mode"):
+                snippet = out.get("stdout") or out.get("stderr") or out.get("command") or ""
+                exit_str = f" exit={out['exit_code']}" if "exit_code" in out else ""
+                detail = f"{exit_str} | {_safe(snippet, 120)}" if snippet else exit_str
+            message = f"{_safe(inv.get('tool_name'))}.{_safe(inv.get('operation'))}{mode_tag} -> {_safe(outcome)}{code}{detail}"
             duration = _duration_ms(inv)
             attempt = inv.get("attempt")
             retry = max(0, attempt - 1) if isinstance(attempt, int) else None

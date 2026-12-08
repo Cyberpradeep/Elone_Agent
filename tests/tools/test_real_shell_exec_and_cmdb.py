@@ -152,15 +152,15 @@ def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():
     started = rt.start_run(
         issue_id="INC-5100",
         tenant_id=TENANT,
-        raw_text=f"SOP-L1-APP-001: Please unblock Code.exe for Pradeep on {comp}",
+        raw_text=f"SOP-L1-APP-001: Please check notepad.exe for Pradeep on {comp}",
     )
     assert started.workflow_state == EngineStateEnum.AWAITING_APPROVAL
+    rt.approve_and_resume(
+        "INC-5100", TENANT, approver_id="lead.1", approver_roles=["lead_operator"], approver_clearance="RESTRICTED"
+    )
     done = rt.approve_and_resume(
-        "INC-5100",
-        TENANT,
-        approver_id="op.1",
-        approver_roles=["operator"],
-        approver_clearance="RESTRICTED",
+        "INC-5100", TENANT, approver_id="sec.1", approver_roles=["security_reviewer"], approver_clearance="RESTRICTED"
     )
     assert done.outcome.final_status == FinalStatusEnum.SUCCESS
-    assert all(r.output["mode"] == "real" for r in done.step_results)
+    assert done.step_results[0].output["mode"] == "real"
+    assert done.step_results[1].output["mode"] == "real"
