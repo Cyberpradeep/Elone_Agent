@@ -17,6 +17,8 @@ from fastapi.staticfiles import StaticFiles
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from dotenv import load_dotenv
+from agents.a1_understanding.classifier import build_live_a1_classifier  # noqa: E402
 from agents.a2_planning.bindings import BindingRegistry, compute_binding_hash  # noqa: E402
 from api import (  # noqa: E402
     GLOBAL_APPROVAL_MANAGER,
@@ -75,18 +77,24 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8100)
     parser.add_argument("--threshold", type=int, default=3, help="Qualification threshold for interactive autonomy promo")
     parser.add_argument("--no-seed", action="store_true", help="Start with an empty issue queue instead of pilot samples")
+    parser.add_argument("--no-llm", action="store_true", help="Disable live LLM A1 triage even if API keys exist in .env")
     args = parser.parse_args()
+    load_dotenv()
 
     db = AuditDatabase(":memory:")
     audit, evidence, issues = SqliteAuditStore(db), EvidenceStore(db), IssueBoard()
     registry, _ = build_mock_registry(hang_seconds=0.1)
     telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService()
     scorecard = AutonomyScorecard(qualification_threshold=args.threshold)
+    disable_llm = args.no_llm or os.getenv("ELONE_DISABLE_LIVE_LLM") == "1"
+    a1_classifier = None if disable_llm else build_live_a1_classifier()
+    logging.getLogger("console").info("A1 triage mode: %s", "bounded-llm + BM25" if a1_classifier else "deterministic-only")
 
     rt = EngineRuntime(
         hub_service=hub, registry=registry, db=db, audit_store=audit, evidence_store=evidence,
         issues=issues, binding_registry=_pilot_bindings(), approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
+        a1_classifier=a1_classifier,
     )
     if not args.no_seed:
         for iid, title, prio, sop_id in SEED_ISSUES:

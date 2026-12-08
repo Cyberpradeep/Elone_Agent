@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.a1_understanding.classifier import SafeLLMA1TriageClient
 from agents.a1_understanding.intake import IntakeResult, intake_ticket
 from agents.a2_planning.bindings import BindingRegistry
 from agents.a2_planning.planner import DeterministicPlanner
@@ -43,6 +44,7 @@ from orchestrator.state_graph import ExecutionModeEnum
 from tools.adapters.mock import build_mock_registry
 from tools.registry.registry import ToolRegistry
 
+logger = logging.getLogger(__name__)
 _HOSTNAME_TOKEN_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b")
 _PRIORITY_SHORT = {IssuePriorityEnum.P1_CRITICAL: "P1", IssuePriorityEnum.P2_HIGH: "P2", IssuePriorityEnum.P3_MEDIUM: "P3", IssuePriorityEnum.P4_LOW: "P4"}
 _TERMINAL_STEP_FAILURES = {StepStatusEnum.FAILED, StepStatusEnum.BLOCKED, StepStatusEnum.STOPPED, StepStatusEnum.OUTCOME_UNKNOWN}
@@ -140,6 +142,7 @@ class EngineRuntime:
         advisory_client: Optional[SafeLLMAdvisoryClient] = None, knowledge_cache: Optional[KnowledgeCache] = None,
         plan_cache: Optional[PlanCache] = None, kill_switch: Optional[KillSwitch] = None,
         pause_controller: Optional[PauseController] = None, summarizer: Optional[RunSummarizer] = None,
+        a1_classifier: Optional[SafeLLMA1TriageClient] = None,
         sleep: Callable[[float], None] = lambda _: None, call_timeout_seconds: Optional[float] = 1.0,
     ):
         self.mock_hub = hub_service or MockHubService()
@@ -156,6 +159,7 @@ class EngineRuntime:
         self.issues = issues
         self.knowledge_cache = knowledge_cache if knowledge_cache is not None else KnowledgeCache()
         self.plan_cache = plan_cache if plan_cache is not None else PlanCache()
+        self.a1_classifier = a1_classifier
         self.planner = DeterministicPlanner(registry=binding_registry, plan_cache=self.plan_cache)
         self.policy_engine, self.advisory_client = policy_engine or PolicyEngine(), advisory_client
         self.approval_manager = approval_manager or ApprovalManager()
@@ -276,7 +280,13 @@ class EngineRuntime:
         try:
             intake = intake_ticket(
                 raw_text=raw_text, tenant_id=tenant_id, issue_id=issue_id, customer_email=customer_email,
-                source=source, priority=priority, knowledge_cache=self.knowledge_cache, hub_client=self.hub_client,
+                source=source, priority=priority, knowledge_cache=self.knowledge_cache,
+                hub_client=self.hub_client, llm_classifier=self.a1_classifier,
+            )
+            logger.info(
+                "[A1_TRIAGE] issue=%s source=%s intent=%s matched_sop=%s confidence=%.2f",
+                issue_id, intake.match_source, intake.detected_intent,
+                intake.matched_sop.sop_id if intake.matched_sop else "NONE", intake.match_confidence,
             )
         except Exception as exc:
             return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, f"INTAKE_FAILED: {exc}", EngineStateEnum.STOPPED_SECURITY_BLOCKED)

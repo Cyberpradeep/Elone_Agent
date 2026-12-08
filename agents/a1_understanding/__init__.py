@@ -15,11 +15,19 @@ from agents.a1_understanding.sanitizer import (
 )
 from agents.a1_understanding.retrieval import (
     match_sop_catalog,
+    rank_top_k_candidates,
     compute_match_score,
     MatchCandidate,
     RetrievalResult,
     MIN_CONFIDENCE_THRESHOLD,
     AMBIGUITY_DELTA_THRESHOLD,
+)
+from agents.a1_understanding.classifier import (
+    A1ClassificationOutcome,
+    LLMClassificationPayload,
+    SafeLLMA1TriageClient,
+    build_live_a1_classifier,
+    parse_a1_classification_json,
 )
 from agents.a1_understanding.intake import (
     intake_ticket,
@@ -31,11 +39,17 @@ __all__ = [
     "scrub_sensitive_secrets",
     "sanitize_and_fence_text",
     "match_sop_catalog",
+    "rank_top_k_candidates",
     "compute_match_score",
     "MatchCandidate",
     "RetrievalResult",
     "MIN_CONFIDENCE_THRESHOLD",
     "AMBIGUITY_DELTA_THRESHOLD",
+    "A1ClassificationOutcome",
+    "LLMClassificationPayload",
+    "SafeLLMA1TriageClient",
+    "build_live_a1_classifier",
+    "parse_a1_classification_json",
     "intake_ticket",
     "IntakeResult",
 ]
