@@ -36,6 +36,7 @@ export default defineConfig({
     env: {
       ...process.env,
       JWT_SECRET_KEY: e2eSecret,
+      ELONE_DISABLE_LIVE_LLM: "1",
     },
   },
 });

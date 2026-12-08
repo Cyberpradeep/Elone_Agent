@@ -18,7 +18,12 @@ from agents.a1_understanding.sanitizer import (
     sanitize_and_fence_text,
     scrub_sensitive_secrets,
 )
-from agents.a1_understanding.retrieval import match_sop_catalog, RetrievalResult
+from agents.a1_understanding.retrieval import (
+    match_sop_catalog,
+    rank_top_k_candidates,
+    RetrievalResult,
+)
+from agents.a1_understanding.classifier import SafeLLMA1TriageClient
 
 
 class IntakeResult(BaseModel):
@@ -30,6 +35,8 @@ class IntakeResult(BaseModel):
     prompt_injection_detected: bool
     status_reason: str
     catalog_cache_hit: bool = False
+    detected_intent: Optional[str] = None
+    match_source: str = "deterministic"
 
 
 def _extract_email(text: str) -> Optional[str]:
@@ -48,6 +55,7 @@ def intake_ticket(
     catalog: Optional[List[SOPReference]] = None,
     knowledge_cache: Optional[Any] = None,
     hub_client: Optional[Any] = None,
+    llm_classifier: Optional[SafeLLMA1TriageClient] = None,
 ) -> IntakeResult:
     """Ingest, sanitize, enrich with asset inventory, and match to SOP catalog."""
     # 1. Prompt Injection Scanning
@@ -95,20 +103,33 @@ def intake_ticket(
     confidence = 0.0
     workflow_state = EngineStateEnum.TRIAGED
     reason = "Ticket successfully ingested and triaged."
+    detected_intent: Optional[str] = None
+    match_source = "deterministic"
 
     if injection_detected:
         reason = f"Security Warning: Prompt injection pattern detected: {matched_patterns}. Body was fenced."
-
     if resolved_catalog:
-        retrieval: RetrievalResult = match_sop_catalog(raw_text, resolved_catalog, tenant_id=tenant_id)
-        matched_sop = retrieval.matched_sop
-        confidence = retrieval.confidence
-        reason = retrieval.status_reason
+        use_deterministic = True
+        if llm_classifier is not None and not injection_detected:
+            top_k = rank_top_k_candidates(raw_text, resolved_catalog, tenant_id=tenant_id)
+            llm_out = llm_classifier.classify(sanitized_body, [c.sop for c in top_k], tenant_id=tenant_id)
+            if not llm_out.used_fallback:
+                use_deterministic = False
+                matched_sop = llm_out.matched_sop
+                confidence = llm_out.confidence
+                detected_intent = llm_out.detected_intent
+                reason = llm_out.status_reason
+                match_source = "llm"
+                workflow_state = EngineStateEnum.NEEDS_HUMAN if llm_out.requires_human else EngineStateEnum.TRIAGED
+            else:
+                match_source = "deterministic_fallback"
 
-        if retrieval.requires_human:
-            workflow_state = EngineStateEnum.NEEDS_HUMAN
-        else:
-            workflow_state = EngineStateEnum.TRIAGED
+        if use_deterministic:
+            retrieval: RetrievalResult = match_sop_catalog(raw_text, resolved_catalog, tenant_id=tenant_id)
+            matched_sop = retrieval.matched_sop
+            confidence = retrieval.confidence
+            reason = retrieval.status_reason
+            workflow_state = EngineStateEnum.NEEDS_HUMAN if retrieval.requires_human else EngineStateEnum.TRIAGED
 
     return IntakeResult(
         issue=issue,
@@ -118,4 +139,6 @@ def intake_ticket(
         prompt_injection_detected=injection_detected,
         status_reason=reason,
         catalog_cache_hit=cache_hit,
+        detected_intent=detected_intent,
+        match_source=match_source,
     )

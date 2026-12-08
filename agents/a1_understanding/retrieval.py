@@ -6,6 +6,7 @@ Implements:
 - Tenant isolation: Tenant A cannot match or view Tenant B SOPs (Edge Case 22).
 """
 
+import math
 import re
 from typing import Dict, List, Optional, Set
 from pydantic import BaseModel
@@ -181,3 +182,44 @@ def match_sop_catalog(
         requires_human=False,
         status_reason="Unambiguous SOP match found above confidence threshold.",
     )
+
+
+def rank_top_k_candidates(
+    query_text: str,
+    catalog: List[SOPReference],
+    tenant_id: str,
+    k: int = 5,
+) -> List[MatchCandidate]:
+    """Return top-k tenant SOP candidates using BM25-weighted overlap + title recall.
+
+    Filters strictly by tenant_id first (EC-22) and retains low-scoring candidates so
+    a downstream bounded LLM can evaluate natural phrasing and negation cleanly.
+    """
+    tenant_catalog = [sop for sop in catalog if sop.tenant_id == tenant_id]
+    if not tenant_catalog or k <= 0:
+        return []
+
+    query_tokens = _expand_query_tokens(_tokenize(query_text or ""))
+    doc_tokens = [
+        _expand_query_tokens(_tokenize(f"{sop.sop_id} {sop.title}"))
+        for sop in tenant_catalog
+    ]
+    n_docs = len(tenant_catalog)
+    avg_dl = sum(len(toks) for toks in doc_tokens) / max(1, n_docs)
+
+    scored: List[MatchCandidate] = []
+    for sop, d_toks in zip(tenant_catalog, doc_tokens):
+        base_score = compute_match_score(query_text, sop)
+        bm25 = 0.0
+        if query_tokens and d_toks:
+            k1, b = 1.2, 0.75
+            dl_norm = 1.0 - b + b * (len(d_toks) / max(1.0, avg_dl))
+            for tok in query_tokens.intersection(d_toks):
+                df = sum(1 for doc in doc_tokens if tok in doc)
+                idf = math.log((n_docs - df + 0.5) / (df + 0.5) + 1.0)
+                bm25 += idf * ((k1 + 1.0) / (1.0 + k1 * dl_norm))
+        blended = min(1.0, round(max(base_score, min(0.81, bm25 / 4.0)), 3))
+        scored.append(MatchCandidate(sop=sop, score=blended))
+
+    scored.sort(key=lambda c: c.score, reverse=True)
+    return scored[:k]
