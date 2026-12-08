@@ -96,9 +96,6 @@ def compute_match_score(query_text: str, sop: SOPReference) -> float:
         core_target = target_tokens
 
     overlap = query_tokens.intersection(target_tokens)
-    if not overlap:
-        return 0.0
-
     core_overlap = query_tokens.intersection(core_target)
     core_recall = len(core_overlap) / len(core_target) if core_target else 0.0
     overall_recall = len(overlap) / len(target_tokens) if target_tokens else 0.0
@@ -109,8 +106,22 @@ def compute_match_score(query_text: str, sop: SOPReference) -> float:
         score = 0.85 + (0.15 * overall_recall)
     elif core_recall >= 0.75:
         score = 0.70 + (0.25 * core_recall)
-    else:
+    elif overlap:
         score = (0.50 * core_recall) + (0.30 * overall_recall)
+    else:
+        score = 0.0
+
+    # Ingestion .md trigger_words & description signal (only boosts when metadata is present)
+    if (sop.trigger_words or sop.description) and score < 0.85:
+        trig_tokens = _expand_query_tokens(_tokenize(" ".join(sop.trigger_words))) - GENERIC_TERMS
+        desc_tokens = _expand_query_tokens(_tokenize(sop.description or "")) - GENERIC_TERMS - STOPWORDS
+        trig_hits = query_tokens.intersection(trig_tokens)
+        desc_hits = query_tokens.intersection(desc_tokens)
+        combined_hits = trig_hits | desc_hits
+        if len(trig_hits) >= 2 or (len(trig_hits) >= 1 and len(combined_hits) >= 3):
+            trig_ratio = len(trig_hits) / max(1, len(trig_tokens))
+            md_score = 0.83 + (0.14 * min(1.0, trig_ratio + 0.1 * len(desc_hits)))
+            score = max(score, md_score)
 
     return round(min(1.0, score), 3)
 
@@ -201,7 +212,9 @@ def rank_top_k_candidates(
 
     query_tokens = _expand_query_tokens(_tokenize(query_text or ""))
     doc_tokens = [
-        _expand_query_tokens(_tokenize(f"{sop.sop_id} {sop.title}"))
+        _expand_query_tokens(
+            _tokenize(f"{sop.sop_id} {sop.title} {sop.description or ''} {' '.join(sop.trigger_words)}")
+        )
         for sop in tenant_catalog
     ]
     n_docs = len(tenant_catalog)

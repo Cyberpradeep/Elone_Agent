@@ -24,17 +24,32 @@ class OperationRiskRule(BaseModel):
 # Hardcoded declarative rule table
 STATIC_OPERATION_RULES: List[OperationRiskRule] = [
     # Level 1 Read-only
-    OperationRiskRule(tool_pattern=".*", operation_pattern="^(get|query|read|check|inspect|list|ping|nslookup|status|health).*", base_risk=RiskLevelEnum.LEVEL_1_READONLY, description="Read-only diagnostic inspection"),
+    OperationRiskRule(
+        tool_pattern=".*",
+        operation_pattern="^(get|query|read|check|inspect|list|ping|nslookup|status|health|run_readonly|search_user|verify_caller_identity|invoke_readonly).*",
+        base_risk=RiskLevelEnum.LEVEL_1_READONLY,
+        description="Read-only diagnostic inspection",
+    ),
     OperationRiskRule(tool_pattern="monitoring", operation_pattern=".*", base_risk=RiskLevelEnum.LEVEL_1_READONLY, description="Monitoring adapter read-only metrics"),
 
     # Level 2 Low Mutation
-    OperationRiskRule(tool_pattern=".*", operation_pattern="^(flush_dns|clear_cache|rotate_log|touch|temp).*", base_risk=RiskLevelEnum.LEVEL_2_LOW_MUTATION, description="Low-risk, benign local state modification"),
+    OperationRiskRule(
+        tool_pattern=".*",
+        operation_pattern="^(flush_dns|clear_cache|rotate_log|touch|temp|resolve_ticket|send_email).*",
+        base_risk=RiskLevelEnum.LEVEL_2_LOW_MUTATION,
+        description="Low-risk, benign local state modification",
+    ),
 
     # Level 4 Critical Mutation (Must be checked before Level 3 to catch critical keywords)
     OperationRiskRule(tool_pattern=".*", operation_pattern=".*(drop_database|purge_volume|format_disk|modify_firewall|modify_ad|delete_user|rotate_root).*", base_risk=RiskLevelEnum.LEVEL_4_CRITICAL, description="Critical infrastructure alteration requiring dual approval"),
 
     # Level 3 High Mutation
-    OperationRiskRule(tool_pattern=".*", operation_pattern="^(restart|stop|start|kill|terminate|backup|restore|modify|install|unlock).*", base_risk=RiskLevelEnum.LEVEL_3_HIGH_MUTATION, description="High-risk system modification requiring human approval"),
+    OperationRiskRule(
+        tool_pattern=".*",
+        operation_pattern="^(restart|stop|start|kill|terminate|backup|restore|modify|install|unlock|run_mutating|generate_temporary_password|invoke_mutating).*",
+        base_risk=RiskLevelEnum.LEVEL_3_HIGH_MUTATION,
+        description="High-risk system modification requiring human approval",
+    ),
 ]
 
 

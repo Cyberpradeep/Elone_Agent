@@ -78,13 +78,27 @@ def main() -> None:
     parser.add_argument("--threshold", type=int, default=3, help="Qualification threshold for interactive autonomy promo")
     parser.add_argument("--no-seed", action="store_true", help="Start with an empty issue queue instead of pilot samples")
     parser.add_argument("--no-llm", action="store_true", help="Disable live LLM A1 triage even if API keys exist in .env")
+    parser.add_argument("--md-dir", type=str, default=None, help="Directory of Ingestion .md + YAML SOP files to load into MockHubService")
+    parser.add_argument("--md-only", action="store_true", help="Load only .md SOPs (omit the 4 built-in pilot SOPs)")
+    parser.add_argument("--no-md", action="store_true", help="Skip auto-loading knowledge_base/sops .md playbooks")
     args = parser.parse_args()
     load_dotenv()
 
     db = AuditDatabase(":memory:")
     audit, evidence, issues = SqliteAuditStore(db), EvidenceStore(db), IssueBoard()
     registry, _ = build_mock_registry(hang_seconds=0.1)
-    telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService()
+    bindings = _pilot_bindings()
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
+    telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService(include_pilot_sops=not args.md_only)
+    if not args.no_md:
+        md_target = args.md_dir or (default_md_dir if os.path.isdir(default_md_dir) else None)
+        if md_target:
+            md_report = hub.load_markdown_directory(md_target, tenant_id=TENANT, binding_registry=bindings)
+            logging.getLogger("console").info(
+                "Loaded .md SOPs from %s: loaded=%s rejected=%s",
+                md_target, md_report["loaded"], [r["path"] for r in md_report["rejected"]],
+            )
     scorecard = AutonomyScorecard(qualification_threshold=args.threshold)
     disable_llm = args.no_llm or os.getenv("ELONE_DISABLE_LIVE_LLM") == "1"
     a1_classifier = None if disable_llm else build_live_a1_classifier()
@@ -92,7 +106,7 @@ def main() -> None:
 
     rt = EngineRuntime(
         hub_service=hub, registry=registry, db=db, audit_store=audit, evidence_store=evidence,
-        issues=issues, binding_registry=_pilot_bindings(), approval_manager=GLOBAL_APPROVAL_MANAGER,
+        issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
     )

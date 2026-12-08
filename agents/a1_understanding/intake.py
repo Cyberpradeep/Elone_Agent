@@ -45,6 +45,63 @@ def _extract_email(text: str) -> Optional[str]:
     return match.group(0) if match else None
 
 
+_ALLOWED_KV_ENTITY_KEYS = {
+    "executable", "service_name", "gateway_ip", "port", "employee_id",
+    "manager_name", "department", "phone_last4", "ticket_id", "hostname",
+}
+
+
+_SECRET_ENTITY_KEYS = {"password", "secret", "token", "api_key", "authorization", "routing_key"}
+
+
+def _extract_ticket_entities(raw_text: str, issue_id: str, enriched: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministically extract safe domain entities needed by ingestion .md SOPs."""
+    entities = dict(enriched)
+    text = raw_text or ""
+    entities.setdefault("ticket_id", issue_id)
+    if "emp_id" in entities and "employee_id" not in entities:
+        entities["employee_id"] = entities["emp_id"]
+
+    # Explicit key=value pairs (supports arbitrary future .md required_entities) and known key: value pairs
+    for key, sep, raw_val in re.findall(
+        r"\b([a-z][a-z0-9_]{1,32})\s*([:=])\s*([^\r\n,;&|`$()<>]{1,80})",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        norm_key = key.lower()
+        if any(s in norm_key for s in _SECRET_ENTITY_KEYS) or norm_key in entities:
+            continue
+        if sep == "=" or norm_key in _ALLOWED_KV_ENTITY_KEYS:
+            entities[norm_key] = raw_val.strip().strip("'\"")
+
+    if "executable" not in entities:
+        exe_match = re.search(r"\b([A-Za-z0-9_.-]+\.exe)\b", text)
+        if exe_match:
+            entities["executable"] = exe_match.group(1)
+
+    if "employee_id" not in entities:
+        emp_match = re.search(r"\b(EL-\d{3,6})\b", text, flags=re.IGNORECASE)
+        if emp_match:
+            entities["employee_id"] = emp_match.group(1).upper()
+
+    if "port" not in entities:
+        port_match = re.search(r"\bport\s+(\d{2,5})\b", text, flags=re.IGNORECASE)
+        if port_match:
+            entities["port"] = port_match.group(1)
+
+    if "gateway_ip" not in entities:
+        ip_match = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", text)
+        if ip_match:
+            entities["gateway_ip"] = ip_match.group(1)
+
+    if "service_name" not in entities:
+        svc_match = re.search(r"\bservice\s+([A-Za-z0-9_.-]{2,48})\b", text, flags=re.IGNORECASE)
+        if svc_match and svc_match.group(1).lower() not in {"is", "down", "stuck", "stopped", "recovery", "unresponsive", "failed"}:
+            entities["service_name"] = svc_match.group(1)
+
+    return entities
+
+
 def intake_ticket(
     raw_text: str,
     tenant_id: str,
@@ -64,9 +121,8 @@ def intake_ticket(
     # 2. Sanitization, Secret Scrubbing, and Delimiter Fencing
     sanitized_body = sanitize_and_fence_text(raw_text)
 
-    # 3. Domain Asset & Inventory Lookup (Reusing shared/asset_lookup.py)
+    # 3. Domain Asset & Inventory Lookup + Ingestion Entity Extraction
     enriched_entities = extract_and_lookup_asset(raw_text)
-    # Scrub passwords from asset inventory so credentials never leak into Issue entities
     if "password" in enriched_entities:
         enriched_entities.pop("password")
 
@@ -74,6 +130,8 @@ def intake_ticket(
     resolved_email = customer_email or enriched_entities.get("email") or _extract_email(raw_text)
     if not resolved_email:
         resolved_email = "requester@internal.corp"
+    enriched_entities.setdefault("email", resolved_email)
+    enriched_entities = _extract_ticket_entities(raw_text, issue_id, enriched_entities)
 
     # 5. Build Immutable Issue Contract Model
     issue = Issue(

@@ -16,7 +16,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from contracts.audit import AuditEventTypeEnum
-from contracts.execution import Evidence, EvidenceKindEnum, StepExecutionResult
+from contracts.execution import Evidence, EvidenceKindEnum, StepExecutionResult, StepStatusEnum
 from contracts.plan import ExecutionPlan, ExecutionStep
 from contracts.verification import (
     StepVerification,
@@ -79,6 +79,8 @@ class StepVerifier:
     # --- public ---
 
     def verify(self, plan: ExecutionPlan, step: ExecutionStep, result: StepExecutionResult) -> StepVerification:
+        if result.status == StepStatusEnum.SKIPPED_CONDITION:
+            return self._not_required(step, "Step skipped by execute_if precondition; no change to verify")
         if not result.succeeded:
             return self._not_required(step, f"Step ended {result.status.value}; there is no change to verify")
         if self._is_read_only(step):

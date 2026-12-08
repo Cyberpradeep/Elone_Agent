@@ -4,9 +4,13 @@ from typing import Dict, Iterable, Optional, Tuple
 
 from tools.adapters.mock.adapters import (
     MockBackupAPI,
+    MockEmail,
+    MockExternalTool,
     MockMonitoring,
     MockPagerDuty,
     MockServiceNow,
+    MockShellExec,
+    MockSolandra,
     MockWinRMJEA,
     create_mock_adapters,
 )
@@ -36,10 +40,14 @@ def build_mock_registry(
 __all__ = [
     "MockAdapter",
     "MockBackupAPI",
+    "MockEmail",
+    "MockExternalTool",
     "MockFaultEnum",
     "MockMonitoring",
     "MockPagerDuty",
     "MockServiceNow",
+    "MockShellExec",
+    "MockSolandra",
     "MockWinRMJEA",
     "build_mock_registry",
     "create_mock_adapters",

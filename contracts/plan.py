@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from contracts.canonical import compute_canonical_hash
 from contracts.policy import RiskLevelEnum
-from contracts.sop import SOPReference
+from contracts.sop import SOP_ID_PATTERN, SOPReference
 
 
 class ParameterSourceEnum(str, Enum):
@@ -39,7 +39,7 @@ class StepBinding(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    sop_id: str = Field(..., pattern=r"^SOP-[A-Z]{2,4}-\d{3}$")
+    sop_id: str = Field(..., pattern=SOP_ID_PATTERN)
     sop_version: str = Field(..., pattern=r"^\d+\.\d+\.\d+$")
     step_number: int = Field(..., ge=1)
     tool_name: str = Field(..., min_length=2)
@@ -64,6 +64,9 @@ class ExecutionStep(BaseModel):
     rollback_step: Optional[Dict[str, Any]] = None
     timeout_seconds: int = Field(default=30, ge=1, le=300)
     requires_approval: bool = False
+    step_type: str = Field(default="tool_call", max_length=32)
+    execute_if: Optional[str] = None
+    parse_instruction: Optional[str] = None
 
 
 class ExecutionPlan(BaseModel):

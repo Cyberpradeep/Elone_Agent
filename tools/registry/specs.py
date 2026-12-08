@@ -158,7 +158,130 @@ PAGERDUTY = ToolSpec(
 )
 
 
-ALL_TOOL_SPECS: List[ToolSpec] = [WINRM_JEA, MONITORING, BACKUP_API, SERVICENOW, PAGERDUTY]
+SHELL_EXEC = ToolSpec(
+    tool_name="shell_exec",
+    version="1.0.0",
+    description="Sandboxed AST-allowlisted command execution for approved ingestion SOP steps",
+    default_timeout_seconds=60,
+    operations=[
+        OperationSpec(
+            name="run_readonly",
+            description="Execute an AST-allowlisted read-only diagnostic command",
+            read_only=True,
+            base_risk=L1,
+            idempotent=True,
+            required_scopes=["shell.read"],
+        ),
+        OperationSpec(
+            name="run_mutating",
+            description="Execute an AST-allowlisted state-changing remediation command",
+            read_only=False,
+            base_risk=L3,
+            idempotent=False,
+            required_scopes=["shell.execute"],
+            timeout_seconds=120,
+        ),
+    ],
+)
+
+
+SOLANDRA = ToolSpec(
+    tool_name="solandra",
+    version="1.0.0",
+    description="CoreID / Solandra identity and ticketing operations for hybrid SOPs",
+    default_timeout_seconds=30,
+    operations=[
+        OperationSpec(
+            name="search_user",
+            description="Search CoreID directory for user status by employee ID",
+            read_only=True,
+            base_risk=L1,
+            idempotent=True,
+            required_scopes=["solandra.read"],
+        ),
+        OperationSpec(
+            name="verify_caller_identity",
+            description="Verify caller identity attributes in CoreID",
+            read_only=True,
+            base_risk=L1,
+            idempotent=True,
+            required_scopes=["solandra.read"],
+        ),
+        OperationSpec(
+            name="generate_temporary_password",
+            description="Issue a temporary password for a locked user account",
+            read_only=False,
+            base_risk=L3,
+            idempotent=False,
+            required_scopes=["solandra.write"],
+        ),
+        OperationSpec(
+            name="resolve_ticket",
+            description="Resolve an open ticket in Solandra ticketing",
+            read_only=False,
+            base_risk=L2,
+            idempotent=True,
+            required_scopes=["solandra.write"],
+        ),
+    ],
+)
+
+
+EMAIL = ToolSpec(
+    tool_name="email",
+    version="1.0.0",
+    description="Enterprise notification email sender",
+    default_timeout_seconds=20,
+    operations=[
+        OperationSpec(
+            name="send_email",
+            description="Send an automated status notification email",
+            read_only=False,
+            base_risk=L2,
+            idempotent=False,
+            required_scopes=["email.send"],
+        ),
+    ],
+)
+
+
+EXTERNAL_TOOL = ToolSpec(
+    tool_name="external_tool",
+    version="1.0.0",
+    description="Extensible typed adapter for additional ingestion tool_call platforms",
+    default_timeout_seconds=30,
+    operations=[
+        OperationSpec(
+            name="invoke_readonly",
+            description="Invoke a registered external read-only platform operation",
+            read_only=True,
+            base_risk=L1,
+            idempotent=True,
+            required_scopes=["external.read"],
+        ),
+        OperationSpec(
+            name="invoke_mutating",
+            description="Invoke a registered external state-changing platform operation",
+            read_only=False,
+            base_risk=L3,
+            idempotent=False,
+            required_scopes=["external.write"],
+        ),
+    ],
+)
+
+
+ALL_TOOL_SPECS: List[ToolSpec] = [
+    WINRM_JEA,
+    MONITORING,
+    BACKUP_API,
+    SERVICENOW,
+    PAGERDUTY,
+    SHELL_EXEC,
+    SOLANDRA,
+    EMAIL,
+    EXTERNAL_TOOL,
+]
 
 
 def _index_by_name(specs: List[ToolSpec]) -> Dict[str, ToolSpec]:

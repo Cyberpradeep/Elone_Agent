@@ -85,10 +85,14 @@ def parse_a1_classification_json(raw_text: str) -> LLMClassificationPayload:
 
 def format_a1_triage_prompt(sanitized_ticket: str, candidates: List[SOPReference]) -> str:
     """Build bounded classification prompt from fenced ticket data and tenant candidates."""
-    catalog_lines = [
-        f"- {sop.sop_id} (v{sop.version}, {sop.classification.value}): {sop.title}"
-        for sop in candidates
-    ]
+    catalog_lines = []
+    for sop in candidates:
+        parts = [f"- {sop.sop_id} (v{sop.version}, {sop.classification.value}): {sop.title}"]
+        if sop.description:
+            parts.append(f"desc: {sop.description[:140]}")
+        if sop.trigger_words:
+            parts.append(f"triggers: {', '.join(sop.trigger_words[:8])}")
+        catalog_lines.append(" | ".join(parts))
     return (
         f"{A1_SYSTEM_PROMPT}\n\n"
         f"Published SOP candidates:\n" + ("\n".join(catalog_lines) if catalog_lines else "- NONE")

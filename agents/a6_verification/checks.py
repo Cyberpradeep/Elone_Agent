@@ -136,4 +136,9 @@ DEFAULT_CHECKS: Dict[Tuple[str, str], List[VerificationCheck]] = {
 NO_VERIFICATION_NEEDED: Dict[Tuple[str, str], str] = {
     ("servicenow", "add_work_note"): "Work notes are acknowledged by ServiceNow and change no managed system",
     ("pagerduty", "trigger_page"): "Pages are acknowledged by PagerDuty and change no managed system",
+    ("email", "send_email"): "Notification email acknowledged by mail transport",
+    ("solandra", "resolve_ticket"): "Ticket resolution acknowledged by Solandra ticketing API",
+    ("solandra", "generate_temporary_password"): "Password reset acknowledged by CoreID directory API",
+    ("shell_exec", "run_mutating"): "AST-allowlisted shell remediation exit code and stdout captured as step evidence",
+    ("external_tool", "invoke_mutating"): "External platform mutation acknowledged by typed tool response",
 }

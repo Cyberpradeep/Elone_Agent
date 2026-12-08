@@ -207,6 +207,104 @@ class TriggerPageOutput(AdapterOutput):
     accepted: bool
 
 
+# --- shell_exec (generic sandboxed command execution for ingestion command steps) ---
+
+
+class ShellExecInput(AdapterInput):
+    target_host: Optional[HostName] = None
+    command_template: str = Field(..., min_length=1, max_length=2000)
+    shell: str = Field(default="powershell", pattern=r"^(powershell|cmd|sh|bash)$")
+    resolved_params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ShellExecOutput(AdapterOutput):
+    command: str = Field(..., max_length=2000)
+    shell: str = Field(..., max_length=32)
+    target_host: Optional[str] = None
+    exit_code: int
+    stdout: str = Field(default="", max_length=16384)
+    stderr: str = Field(default="", max_length=4096)
+    mode: str = Field(default="mock", max_length=16)
+    parsed_fields: Dict[str, Any] = Field(default_factory=dict)
+
+
+# --- solandra (ingestion CoreID / directory / ticketing tool calls) ---
+
+
+class SolandraSearchUserInput(AdapterInput):
+    employee_id: SafeId
+
+
+class SolandraSearchUserOutput(AdapterOutput):
+    user_id: SafeId
+    employee_id: SafeId
+    status: str = Field(..., min_length=1, max_length=64)
+
+
+class SolandraVerifyIdentityInput(AdapterInput):
+    user_id: SafeId
+    employee_id: SafeId
+    manager_name: str = Field(..., min_length=1, max_length=120)
+    department: str = Field(..., min_length=1, max_length=120)
+    phone_last4: str = Field(..., pattern=r"^\d{4}$")
+
+
+class SolandraVerifyIdentityOutput(AdapterOutput):
+    verified: bool
+    user_id: SafeId
+
+
+class SolandraTempPasswordInput(AdapterInput):
+    user_id: SafeId
+
+
+class SolandraTempPasswordOutput(AdapterOutput):
+    user_id: SafeId
+    reset_completed: bool
+    temporary_password: str = Field(..., min_length=1, max_length=128)
+
+
+class SolandraResolveTicketInput(AdapterInput):
+    ticket_id: SafeId
+    resolution_note: str = Field(..., min_length=1, max_length=1000)
+
+
+class SolandraResolveTicketOutput(AdapterOutput):
+    ticket_id: SafeId
+    status: str = Field(..., min_length=1, max_length=64)
+
+
+# --- email ---
+
+
+class SendEmailInput(AdapterInput):
+    to_email: str = Field(..., pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=200)
+    subject: str = Field(..., min_length=1, max_length=300)
+    body: str = Field(..., min_length=1, max_length=4000)
+
+
+class SendEmailOutput(AdapterOutput):
+    to_email: str = Field(..., max_length=200)
+    message_id: SafeId
+    sent: bool
+
+
+# --- external_tool (extensible typed fallback for future ingestion tool_call platforms) ---
+
+
+class ExternalToolInput(AdapterInput):
+    platform: str = Field(..., pattern=r"^[a-zA-Z0-9_-]{2,48}$")
+    function_name: str = Field(..., pattern=r"^[a-zA-Z0-9_.-]{2,64}$")
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ExternalToolOutput(AdapterOutput):
+    platform: str = Field(..., max_length=48)
+    function_name: str = Field(..., max_length=64)
+    status: str = Field(..., max_length=64)
+    result: Dict[str, Any] = Field(default_factory=dict)
+
+
 AdapterSchemaPair = Tuple[Type[AdapterInput], Type[AdapterOutput]]
 
 ADAPTER_SCHEMAS: Dict[Tuple[str, str], AdapterSchemaPair] = {
@@ -221,6 +319,15 @@ ADAPTER_SCHEMAS: Dict[Tuple[str, str], AdapterSchemaPair] = {
     ("servicenow", "get_incident"): (GetIncidentInput, GetIncidentOutput),
     ("servicenow", "add_work_note"): (AddWorkNoteInput, AddWorkNoteOutput),
     ("pagerduty", "trigger_page"): (TriggerPageInput, TriggerPageOutput),
+    ("shell_exec", "run_readonly"): (ShellExecInput, ShellExecOutput),
+    ("shell_exec", "run_mutating"): (ShellExecInput, ShellExecOutput),
+    ("solandra", "search_user"): (SolandraSearchUserInput, SolandraSearchUserOutput),
+    ("solandra", "verify_caller_identity"): (SolandraVerifyIdentityInput, SolandraVerifyIdentityOutput),
+    ("solandra", "generate_temporary_password"): (SolandraTempPasswordInput, SolandraTempPasswordOutput),
+    ("solandra", "resolve_ticket"): (SolandraResolveTicketInput, SolandraResolveTicketOutput),
+    ("email", "send_email"): (SendEmailInput, SendEmailOutput),
+    ("external_tool", "invoke_readonly"): (ExternalToolInput, ExternalToolOutput),
+    ("external_tool", "invoke_mutating"): (ExternalToolInput, ExternalToolOutput),
 }
 
 

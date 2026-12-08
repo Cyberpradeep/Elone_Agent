@@ -40,14 +40,15 @@ def evaluate_condition(cond_str: str, entities: Dict[str, Any] = None, variables
             left = str(entities[resolved_left_key])
 
         def normalize_val(val: str):
-            if val in ("true", "1"):
+            norm = str(val).strip().lower()
+            if norm in ("true", "1"):
                 return True
-            if val in ("false", "0"):
+            if norm in ("false", "0"):
                 return False
-            if val in ("null", "none"):
+            if norm in ("null", "none"):
                 return None
-            if val.isdigit():
-                return int(val)
+            if norm.isdigit():
+                return int(norm)
             return val
 
         left_val = normalize_val(left)

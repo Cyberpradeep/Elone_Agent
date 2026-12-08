@@ -74,6 +74,15 @@ def resolve_step_parameters(
                 f"Unknown parameter source '{pb.source}' for parameter '{pb.param_name}'"
             )
 
-        resolved_params[pb.param_name] = val
+        if "." in pb.param_name:
+            parent, child = pb.param_name.split(".", 1)
+            nested = resolved_params.setdefault(parent, {})
+            if not isinstance(nested, dict):
+                raise ParameterProvenanceViolationError(
+                    f"Cannot bind nested parameter '{pb.param_name}': '{parent}' is not a mapping"
+                )
+            nested[child] = val
+        else:
+            resolved_params[pb.param_name] = val
 
     return resolved_params

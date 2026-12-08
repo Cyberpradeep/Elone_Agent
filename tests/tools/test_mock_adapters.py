@@ -24,6 +24,31 @@ VALID_CALLS = {
         "severity": "critical",
         "dedup_key": "INC-2043",
     },
+    ("shell_exec", "run_readonly"): {
+        "target_host": "PRN-SRV-01",
+        "command_template": 'tasklist /FI "IMAGENAME eq {{entities.executable}}"',
+        "shell": "powershell",
+        "resolved_params": {"executable": "Code.exe"},
+    },
+    ("shell_exec", "run_mutating"): {
+        "target_host": "PRN-SRV-01",
+        "command_template": 'Restart-Service -Name "{{entities.service_name}}" -Force',
+        "shell": "powershell",
+        "resolved_params": {"service_name": "Spooler"},
+    },
+    ("solandra", "search_user"): {"employee_id": "EL-001"},
+    ("solandra", "verify_caller_identity"): {
+        "user_id": "USR-EL-001",
+        "employee_id": "EL-001",
+        "manager_name": "Alice Smith",
+        "department": "Engineering",
+        "phone_last4": "4321",
+    },
+    ("solandra", "generate_temporary_password"): {"user_id": "USR-EL-001"},
+    ("solandra", "resolve_ticket"): {"ticket_id": "INC-2041", "resolution_note": "Unlocked"},
+    ("email", "send_email"): {"to_email": "alice@northwind.com", "subject": "Unlocked", "body": "Ready"},
+    ("external_tool", "invoke_readonly"): {"platform": "okta", "function_name": "get_user", "inputs": {"uid": "u1"}},
+    ("external_tool", "invoke_mutating"): {"platform": "okta", "function_name": "unlock_user", "inputs": {"uid": "u1"}},
 }
 
 

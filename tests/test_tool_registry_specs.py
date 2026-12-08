@@ -13,6 +13,8 @@ from tools.registry.specs import (
 )
 
 PILOT_TOOLS = {"winrm_jea", "monitoring", "backup_api", "servicenow", "pagerduty"}
+INGESTION_TOOLS = {"shell_exec", "solandra", "email", "external_tool"}
+ALL_REGISTERED_TOOLS = PILOT_TOOLS | INGESTION_TOOLS
 
 # Operations where A4's policy rules (agents/a4_policy/rules.py) disagree with the
 # tool owner's base_risk. A4 takes the higher value, so these are safe but cause
@@ -28,8 +30,9 @@ def _all_operations():
     return [(spec.tool_name, op) for spec in ALL_TOOL_SPECS for op in spec.operations]
 
 
-def test_registry_contains_exactly_the_v1_pilot_tools():
-    assert set(TOOL_SPECS_BY_NAME) == PILOT_TOOLS
+def test_registry_contains_exactly_the_registered_tools():
+    assert PILOT_TOOLS.issubset(set(TOOL_SPECS_BY_NAME))
+    assert set(TOOL_SPECS_BY_NAME) == ALL_REGISTERED_TOOLS
     assert all(isinstance(spec, ToolSpec) for spec in ALL_TOOL_SPECS)
 
 

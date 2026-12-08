@@ -16,9 +16,15 @@ from agents.a2_planning.bindings import BindingRegistry, UnapprovedStepBindingEr
 from agents.a2_planning.provenance import resolve_step_parameters, ParameterProvenanceViolationError
 
 
-READONLY_OPERATIONS = {"get_service", "query_service", "nslookup", "agent_health", "check_sql", "ping", "read_log"}
-LOW_MUTATION_OPERATIONS = {"flush_dns", "clear_cache"}
-HIGH_MUTATION_OPERATIONS = {"restart_service", "stop_service", "kill_process", "run_backup"}
+READONLY_OPERATIONS = {
+    "get_service", "query_service", "nslookup", "agent_health", "check_sql", "ping", "read_log",
+    "run_readonly", "search_user", "verify_caller_identity", "invoke_readonly",
+}
+LOW_MUTATION_OPERATIONS = {"flush_dns", "clear_cache", "resolve_ticket", "send_email"}
+HIGH_MUTATION_OPERATIONS = {
+    "restart_service", "stop_service", "kill_process", "run_backup",
+    "run_mutating", "generate_temporary_password", "invoke_mutating",
+}
 
 
 def determine_base_step_risk(operation: str) -> RiskLevelEnum:
@@ -113,6 +119,9 @@ class DeterministicPlanner:
                 rollback_step=raw_step.get("rollback_step"),
                 timeout_seconds=raw_step.get("timeout_seconds", 30),
                 requires_approval=risk_level >= RiskLevelEnum.LEVEL_3_HIGH_MUTATION,
+                step_type=str(raw_step.get("step_type") or "tool_call"),
+                execute_if=raw_step.get("execute_if"),
+                parse_instruction=raw_step.get("parse_instruction"),
             )
             execution_steps.append(step)
 

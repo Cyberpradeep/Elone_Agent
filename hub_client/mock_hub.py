@@ -28,16 +28,27 @@ class HubConnectionError(Exception):
 
 
 class MockHubService:
-    """In-memory Governance Hub test double serving signed pilot SOPs."""
+    """In-memory Governance Hub test double serving signed pilot and ingestion .md SOPs."""
 
-    def __init__(self, key_id: str = "hub-key-2026-v1"):
+    def __init__(
+        self,
+        key_id: str = "hub-key-2026-v1",
+        *,
+        include_pilot_sops: bool = True,
+        md_directory: Optional[str] = None,
+    ):
         self.key_id = key_id
         self._private_key_hex, self._public_key_hex = generate_ed25519_keypair()
         self._outage_mode: bool = False
         self._tamper_mode: bool = False
         self._sops: Dict[str, Dict[str, Any]] = {}
+        self._sop_bindings: Dict[str, List[Any]] = {}
+        self._md_load_rejected: List[Dict[str, str]] = []
         self._sop_requests: List[Dict[str, Any]] = []
-        self._init_pilot_sops()
+        if include_pilot_sops:
+            self._init_pilot_sops()
+        if md_directory:
+            self.load_markdown_directory(md_directory)
 
     def _init_pilot_sops(self) -> None:
         """Seed the mock hub with the 4 pilot synthetic SOPs."""
@@ -101,8 +112,20 @@ class MockHubService:
         classification: SOPClassificationEnum,
         tenant_id: str,
         steps: List[Dict[str, Any]],
+        *,
+        body_json_override: Optional[Dict[str, Any]] = None,
+        description: Optional[str] = None,
+        trigger_words: Optional[List[str]] = None,
+        required_entities: Optional[List[str]] = None,
+        category: Optional[str] = None,
+        source_format: Optional[str] = None,
     ) -> None:
-        body_json = {"sop_id": sop_id, "version": version, "title": title, "steps": steps}
+        body_json = body_json_override or {
+            "sop_id": sop_id,
+            "version": version,
+            "title": title,
+            "steps": steps,
+        }
         canonical_sha256 = compute_canonical_hash(body_json)
         sig = sign_canonical_payload(self._private_key_hex, body_json)
 
@@ -113,6 +136,11 @@ class MockHubService:
             title=title,
             classification=classification,
             tenant_id=tenant_id,
+            description=description,
+            trigger_words=trigger_words or [],
+            required_entities=required_entities or [],
+            category=category,
+            source_format=source_format,
         )
 
         self._sops[sop_id] = {
@@ -122,6 +150,72 @@ class MockHubService:
             "signature": sig,
             "status": SOPStatusEnum.PUBLISHED,
         }
+
+    def _register_compiled_md(
+        self,
+        compiled: Any,
+        binding_registry: Optional[Any] = None,
+    ) -> List[Any]:
+        self._register_sop(
+            sop_id=compiled.sop_id,
+            version=compiled.version,
+            title=compiled.title,
+            classification=compiled.classification,
+            tenant_id=compiled.tenant_id,
+            steps=compiled.body_json["steps"],
+            body_json_override=compiled.body_json,
+            description=compiled.description,
+            trigger_words=compiled.trigger_words,
+            required_entities=compiled.required_entities,
+            category=compiled.category,
+            source_format="markdown_yaml",
+        )
+        bindings = list(compiled.step_bindings)
+        self._sop_bindings[compiled.sop_id] = bindings
+        if binding_registry is not None:
+            for binding in bindings:
+                binding_registry.register(binding)
+        return bindings
+
+    def load_markdown_file(
+        self,
+        filepath: str,
+        *,
+        tenant_id: str = "tenant-northwind",
+        binding_registry: Optional[Any] = None,
+    ) -> List[Any]:
+        """Compile, Ed25519-sign, and publish a single Ingestion .md SOP file."""
+        from hub_client.md_loader import compile_markdown_sop
+
+        compiled = compile_markdown_sop(filepath, tenant_id=tenant_id)
+        return self._register_compiled_md(compiled, binding_registry=binding_registry)
+
+    def load_markdown_directory(
+        self,
+        directory: str,
+        *,
+        tenant_id: str = "tenant-northwind",
+        binding_registry: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Compile, sign, and register all valid Ingestion .md SOPs under a directory."""
+        from hub_client.md_loader import load_markdown_directory as _load_dir
+
+        compiled_list, rejected = _load_dir(directory, tenant_id=tenant_id)
+        loaded_ids: List[str] = []
+        for compiled in compiled_list:
+            self._register_compiled_md(compiled, binding_registry=binding_registry)
+            loaded_ids.append(compiled.sop_id)
+        self._md_load_rejected.extend(rejected)
+        return {"loaded": loaded_ids, "rejected": rejected}
+
+    def register_all_bindings(self, binding_registry: Any) -> int:
+        """Register all compiled StepBindings for Hub-loaded .md SOPs into a BindingRegistry."""
+        count = 0
+        for bindings in self._sop_bindings.values():
+            for binding in bindings:
+                binding_registry.register(binding)
+                count += 1
+        return count
 
     # --- Fault Injection Controls ---
 
@@ -171,6 +265,11 @@ class MockHubService:
                     "classification": ref.classification.value,
                     "canonical_hash": ref.canonical_hash,
                     "status": item["status"].value,
+                    "description": ref.description,
+                    "trigger_words": list(ref.trigger_words),
+                    "required_entities": list(ref.required_entities),
+                    "category": ref.category,
+                    "source_format": ref.source_format,
                 })
         return results
 

@@ -61,16 +61,11 @@ class PolicyEngine:
             step_decisions.append(decision)
 
             # 4. Construct updated step with evaluated risk and approval governance flags
-            evaluated_step = ExecutionStep(
-                step_number=step.step_number,
-                title=step.title,
-                tool_name=step.tool_name,
-                operation=step.operation,
-                parameters=step.parameters,
-                risk_level=decision.evaluated_risk,
-                rollback_step=step.rollback_step,
-                timeout_seconds=step.timeout_seconds,
-                requires_approval=decision.requires_approval,
+            evaluated_step = step.model_copy(
+                update={
+                    "risk_level": decision.evaluated_risk,
+                    "requires_approval": decision.requires_approval,
+                }
             )
             evaluated_steps.append(evaluated_step)
 

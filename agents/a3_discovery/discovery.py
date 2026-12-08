@@ -31,15 +31,21 @@ from tools.registry.registry import ToolAccessStatusEnum, ToolRegistry
 # Which parameter holds the host a step acts on. Tools not listed act on SaaS systems with no CMDB target.
 TARGET_PARAMETERS: Dict[Tuple[str, Optional[str]], str] = {
     ("winrm_jea", None): "target_host",  # Every winrm_jea operation
+    ("shell_exec", None): "target_host",  # Optional target_host when acting on a managed host
     ("monitoring", "check_sql"): "instance",
     ("backup_api", "agent_health"): "agent_host",
 }
 
 # Operating systems each host-based tool can act on
-TOOL_TARGET_OS: Dict[str, str] = {"winrm_jea": "windows", "monitoring": "windows"}
+TOOL_TARGET_OS: Dict[str, str] = {"winrm_jea": "windows", "monitoring": "windows", "shell_exec": "windows"}
 
 # State-changing operations that need no lock: append-only or deduplicated by the target system
-NO_LOCK_OPERATIONS = {("servicenow", "add_work_note"), ("pagerduty", "trigger_page")}
+NO_LOCK_OPERATIONS = {
+    ("servicenow", "add_work_note"),
+    ("pagerduty", "trigger_page"),
+    ("email", "send_email"),
+    ("solandra", "resolve_ticket"),
+}
 
 
 def _target_parameter(tool: str, operation: str) -> Optional[str]:

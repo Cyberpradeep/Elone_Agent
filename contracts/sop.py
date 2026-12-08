@@ -6,8 +6,12 @@ and security classification for all SOPs fetched from the Governance Hub.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
+
+# Accepts canonical pilot IDs (SOP-WIN-014) and upstream ingestion playbook IDs
+# (SOP-L1-APP-001, SOP-SOP_SERVER_DOWN_MU, etc.) while rejecting path/delimiter abuse.
+SOP_ID_PATTERN = r"^SOP-[A-Z0-9][A-Za-z0-9_-]{2,47}$"
 
 
 class SOPClassificationEnum(str, Enum):
@@ -34,8 +38,8 @@ class SOPReference(BaseModel):
 
     sop_id: str = Field(
         ...,
-        pattern=r"^SOP-[A-Z]{2,4}-\d{3}$",
-        description="Canonical SOP identifier, e.g. SOP-WIN-014, SOP-DB-021, SOP-NET-006",
+        pattern=SOP_ID_PATTERN,
+        description="Canonical or ingestion SOP identifier, e.g. SOP-WIN-014, SOP-L1-APP-001",
     )
     version: str = Field(
         ...,
@@ -50,6 +54,11 @@ class SOPReference(BaseModel):
     title: str = Field(..., min_length=3, max_length=200)
     classification: SOPClassificationEnum = SOPClassificationEnum.INTERNAL
     tenant_id: str = Field(..., min_length=3, max_length=64)
+    description: Optional[str] = None
+    trigger_words: List[str] = Field(default_factory=list)
+    required_entities: List[str] = Field(default_factory=list)
+    category: Optional[str] = None
+    source_format: Optional[str] = None
 
 
 class SignedSOPPayload(BaseModel):

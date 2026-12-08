@@ -25,9 +25,10 @@ from approvals.engine import ApprovalManager
 from audit import AuditDatabase, EvidenceStore, ReportGenerator, RunReport, SqliteAuditStore, store_run_evidence
 from cache import KnowledgeCache, PlanCache
 from contracts.approval import ApprovalRequest
+from agents.execution.conditions import evaluate_condition
 from contracts.audit import AuditEventTypeEnum
 from contracts.discovery import DiscoveryReport
-from contracts.execution import StepExecutionResult, StepStatusEnum
+from contracts.execution import StepExecutionResult, StepStatusEnum, compute_idempotency_key
 from contracts.issue import IssuePriorityEnum, IssueSourceEnum
 from contracts.plan import ExecutionPlan
 from contracts.policy import EnvironmentEnum, RiskLevelEnum
@@ -39,6 +40,10 @@ from hub_client.crypto import verify_canonical_signature_or_raise
 from hub_client.mock_hub import MockHubService
 from orchestrator.kill_switch import GLOBAL_KILL_SWITCH, KillSwitch
 from orchestrator.lifecycle import GLOBAL_PAUSE_CONTROLLER, PauseController
+from orchestrator.md_flow import (
+    extract_variables_from_instruction,
+    resolve_runtime_step_parameters,
+)
 from orchestrator.pre_step_guard import verify_pre_step_guard
 from orchestrator.state_graph import ExecutionModeEnum
 from tools.adapters.mock import build_mock_registry
@@ -64,8 +69,17 @@ class _MockHubClientAdapter:
     def list_published_sops(self, tenant_id: str) -> List[SOPReference]:
         return [
             SOPReference(
-                sop_id=i["sop_id"], version=i["version"], canonical_hash=i["canonical_hash"],
-                title=i["title"], classification=i["classification"], tenant_id=tenant_id,
+                sop_id=i["sop_id"],
+                version=i["version"],
+                canonical_hash=i["canonical_hash"],
+                title=i["title"],
+                classification=i["classification"],
+                tenant_id=tenant_id,
+                description=i.get("description"),
+                trigger_words=list(i.get("trigger_words") or []),
+                required_entities=list(i.get("required_entities") or []),
+                category=i.get("category"),
+                source_format=i.get("source_format"),
             )
             for i in self._svc.list_sops(status="published", tenant_id=tenant_id)
         ]
@@ -122,6 +136,8 @@ class _RunContext:
     discovery: DiscoveryReport
     policy: PlanPolicyEvaluation
     approval_request: Optional[ApprovalRequest] = None
+    entities: Dict[str, Any] = field(default_factory=dict)
+    variables: Dict[str, Any] = field(default_factory=dict)
     step_results: List[StepExecutionResult] = field(default_factory=list)
     verifications: List[StepVerification] = field(default_factory=list)
     completed_steps: int = 0
@@ -160,7 +176,12 @@ class EngineRuntime:
         self.knowledge_cache = knowledge_cache if knowledge_cache is not None else KnowledgeCache()
         self.plan_cache = plan_cache if plan_cache is not None else PlanCache()
         self.a1_classifier = a1_classifier
-        self.planner = DeterministicPlanner(registry=binding_registry, plan_cache=self.plan_cache)
+        if binding_registry is None and hasattr(self.mock_hub, "register_all_bindings"):
+            effective_bindings = BindingRegistry()
+            self.mock_hub.register_all_bindings(effective_bindings)
+        else:
+            effective_bindings = binding_registry
+        self.planner = DeterministicPlanner(registry=effective_bindings, plan_cache=self.plan_cache)
         self.policy_engine, self.advisory_client = policy_engine or PolicyEngine(), advisory_client
         self.approval_manager = approval_manager or ApprovalManager()
         if scorecard is None:
@@ -322,7 +343,8 @@ class EngineRuntime:
 
         eff_mode, _ = self.mode_router.resolve_mode(signed_sop.sop.sop_id, requested_mode, env)
         ctx = _RunContext(run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, effective_mode=eff_mode,
-                          environment=env, sop=signed_sop, plan=eval_plan, discovery=discovery, policy=policy)
+                          environment=env, sop=signed_sop, plan=eval_plan, discovery=discovery, policy=policy,
+                          entities=dict(issue.entities))
         self._runs[(tenant_id, issue_id)] = ctx
 
         if eff_mode == ExecutionModeEnum.SHADOW:
@@ -388,16 +410,61 @@ class EngineRuntime:
                 if self._is_paused(ctx.tenant_id, ctx.issue_id):
                     self.issues.update(ctx.tenant_id, ctx.issue_id, state="PAUSED")
                     return self._ctx_result(ctx, EngineStateEnum.EXECUTING, blocked_reason="PAUSED_BY_OPERATOR")
+                if step.execute_if and not evaluate_condition(step.execute_if, entities=ctx.entities, variables=ctx.variables):
+                    res = StepExecutionResult(
+                        issue_id=ctx.issue_id,
+                        tenant_id=ctx.tenant_id,
+                        step_number=step.step_number,
+                        tool_name=step.tool_name,
+                        operation=step.operation,
+                        status=StepStatusEnum.SKIPPED_CONDITION,
+                        idempotency_key=compute_idempotency_key(ctx.issue_id, ctx.plan.plan_hash, step.step_number),
+                        message=f"Skipped: execute_if '{step.execute_if}' evaluated to False",
+                    )
+                    self._audit(
+                        AuditEventTypeEnum.STEP_FINISHED,
+                        ctx.issue_id,
+                        ctx.tenant_id,
+                        "engine_runtime",
+                        {"step_number": step.step_number, "status": res.status.value, "execute_if": step.execute_if},
+                    )
+                    ver = self.verifier.verify(ctx.plan, step, res)
+                    ctx.step_results.append(res)
+                    ctx.verifications.append(ver)
+                    ctx.completed_steps += 1
+                    self.issues.update(ctx.tenant_id, ctx.issue_id, steps_done=ctx.completed_steps)
+                    continue
                 if not step_disc.read_only or step.risk_level >= RiskLevelEnum.LEVEL_2_LOW_MUTATION:
                     guard = verify_pre_step_guard(ctx.sop.sop.sop_id, ctx.sop.canonical_sha256, hub_service=self.hub_client)
                     if not guard.passed:
                         blocked_reason, override_state = f"PRE_STEP_GUARD_FAILED: {guard.reason}", EngineStateEnum.STOPPED_SECURITY_BLOCKED
                         break
+                try:
+                    runtime_step = resolve_runtime_step_parameters(step, ctx.variables)
+                except ValueError as exc:
+                    res = StepExecutionResult(
+                        issue_id=ctx.issue_id,
+                        tenant_id=ctx.tenant_id,
+                        step_number=step.step_number,
+                        tool_name=step.tool_name,
+                        operation=step.operation,
+                        status=StepStatusEnum.BLOCKED,
+                        idempotency_key=compute_idempotency_key(ctx.issue_id, ctx.plan.plan_hash, step.step_number),
+                        error_code="MISSING_RUNTIME_VARIABLE",
+                        message=str(exc)[:2000],
+                    )
+                    ver = self.verifier.verify(ctx.plan, step, res)
+                    ctx.step_results.append(res)
+                    ctx.verifications.append(ver)
+                    ctx.completed_steps += 1
+                    break
                 res = self.executor.execute_step(StepContext(
                     issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, plan_hash=ctx.plan.plan_hash,
-                    run_id=ctx.run_id, step=step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
+                    run_id=ctx.run_id, step=runtime_step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
                 ))
-                ver = self.verifier.verify(ctx.plan, step, res)
+                if res.succeeded:
+                    ctx.variables = extract_variables_from_instruction(step.parse_instruction, res.output, ctx.variables)
+                ver = self.verifier.verify(ctx.plan, runtime_step, res)
                 ctx.step_results.append(res)
                 ctx.verifications.append(ver)
                 ctx.completed_steps += 1

@@ -11,6 +11,7 @@ import threading
 from typing import Any, Callable, Dict, Optional, Set
 from pydantic import BaseModel, ConfigDict, Field
 
+from contracts.sop import SOP_ID_PATTERN
 from hub_client.crypto import CryptographicVerificationError, verify_canonical_signature_or_raise
 
 SUPPORTED_WEBHOOK_EVENTS: Set[str] = {
@@ -34,7 +35,7 @@ class HubWebhookEvent(BaseModel):
     event_id: str = Field(..., min_length=4)
     event_type: str
     tenant_id: str = Field(..., min_length=3, max_length=64)
-    sop_id: str = Field(..., pattern=r"^SOP-[A-Z]{2,4}-\d{3}$")
+    sop_id: str = Field(..., pattern=SOP_ID_PATTERN)
     sop_version: Optional[str] = None
     sent_at: datetime
     signature: str = Field(..., min_length=64)

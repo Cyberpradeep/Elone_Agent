@@ -212,6 +212,7 @@ class ToolInvocation(BaseModel):
 class StepStatusEnum(str, Enum):
     SUCCEEDED = "SUCCEEDED"  # The change (or read) happened; output holds the result
     SKIPPED_ALREADY_DONE = "SKIPPED_ALREADY_DONE"  # State was already correct; nothing was sent
+    SKIPPED_CONDITION = "SKIPPED_CONDITION"  # Precondition (execute_if) evaluated to false; step skipped cleanly
     FAILED = "FAILED"  # Attempts used up, or a non-retryable error
     BLOCKED = "BLOCKED"  # A pre-check refused the step; nothing was sent
     STOPPED = "STOPPED"  # Kill switch or cancel stopped the step at a safe point
@@ -255,7 +256,11 @@ class StepExecutionResult(BaseModel):
             raise ValueError(f"Status {self.status.value} requires an error_code")
         if self.status == StepStatusEnum.SUCCEEDED and self.output is None:
             raise ValueError("A SUCCEEDED step must include its output")
-        if self.status in {StepStatusEnum.BLOCKED, StepStatusEnum.SKIPPED_ALREADY_DONE} and any(
+        if self.status in {
+            StepStatusEnum.BLOCKED,
+            StepStatusEnum.SKIPPED_ALREADY_DONE,
+            StepStatusEnum.SKIPPED_CONDITION,
+        } and any(
             inv.side_effect_possible for inv in self.invocations
         ):
             raise ValueError(f"A {self.status.value} step cannot include a call that may have changed state")
@@ -267,4 +272,8 @@ class StepExecutionResult(BaseModel):
 
     @property
     def succeeded(self) -> bool:
-        return self.status in {StepStatusEnum.SUCCEEDED, StepStatusEnum.SKIPPED_ALREADY_DONE}
+        return self.status in {
+            StepStatusEnum.SUCCEEDED,
+            StepStatusEnum.SKIPPED_ALREADY_DONE,
+            StepStatusEnum.SKIPPED_CONDITION,
+        }
