@@ -155,3 +155,14 @@ def test_issue_board_records_outcome():
     summary = board.set_outcome(outcome, state="NEEDS_HUMAN")
     assert (summary.final_status, summary.state, summary.reasons) == ("FAILED", "NEEDS_HUMAN",
                                                                       ["STEP_2_FAILED:RETRIES_EXHAUSTED"])
+
+
+def test_write_tokens_file_updates_target(tmp_path):
+    from scripts.run_full_console import _write_tokens_file
+
+    target = tmp_path / "tokens.txt"
+    _write_tokens_file(str(target), {"op.1": "tok-abc", "sec.1": "tok-xyz"}, "http://127.0.0.1:8100")
+    written = target.read_text(encoding="utf-8")
+    assert "http://127.0.0.1:8100" in written
+    assert "op.1:" in written and "tok-abc" in written
+    assert "sec.1:" in written and "tok-xyz" in written

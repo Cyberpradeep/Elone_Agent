@@ -204,10 +204,22 @@ def main() -> None:
         "lead.1 (lead_operator, clearance 4)": create_access_token(AuthenticatedUser(user_id="lead.1", tenant_id=TENANT, roles=["lead_operator"], clearance=4), timedelta(hours=8)),
         "sec.1 (security_reviewer, clearance 4)": create_access_token(AuthenticatedUser(user_id="sec.1", tenant_id=TENANT, roles=["security_reviewer"], clearance=4), timedelta(hours=8)),
     }
-    print(f"\nFull-Stack Console ready at: http://127.0.0.1:{args.port}", flush=True)
+    console_url = f"http://127.0.0.1:{args.port}"
+    _write_tokens_file(os.path.join(repo_root, "tokens.txt"), tokens, console_url)
+    print(f"\nFull-Stack Console ready at: {console_url}", flush=True)
     for label, tok in tokens.items():
         print(f"  {label}:\n    {tok}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="info")
+
+
+def _write_tokens_file(filepath: str, tokens: dict[str, str], url: str) -> None:
+    """Write fresh demo session JWT tokens to tokens.txt cleanly for local console convenience."""
+    lines = [f"Full-Stack Console ready at: {url}", ""]
+    for label, tok in tokens.items():
+        lines.append(f"  {label}:")
+        lines.append(f"    {tok}")
+    with open(filepath, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":
