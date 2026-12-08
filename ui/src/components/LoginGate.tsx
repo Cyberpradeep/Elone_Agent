@@ -19,10 +19,12 @@ export function LoginGate({ onToken }: { onToken: (token: string) => void }) {
   return (
     <main className="login">
       <form className="login-card" onSubmit={submit}>
-        <h1>SOP Execution Console</h1>
+        <h1>
+          <span className="brand-logo-badge" aria-hidden="true">E</span>
+          SOP Execution Console
+        </h1>
         <p className="muted">
-          Pilot sign-in: paste the access token printed by <code>scripts/run_console_demo.py</code>. Production sign-in
-          goes through the identity provider.
+          Paste an access token from <code>tokens.txt</code> or <code>scripts/run_full_console.py</code>. Production sign-in goes through the identity provider.
         </p>
         <label htmlFor="token">Access token</label>
         <textarea

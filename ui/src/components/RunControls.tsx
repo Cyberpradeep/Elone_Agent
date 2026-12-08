@@ -28,29 +28,33 @@ export function RunControls({ api, issueId, issueTitle, currentMode, onRefresh }
 
   return (
     <div className="controls-bar" role="region" aria-label="Execution controls">
-      <label>
-        Mode{" "}
-        <select aria-label="Execution mode" value={mode} onChange={(e) => { setMode(e.target.value); if (issueId) void run(() => api.switchMode(issueId, e.target.value)); }}>
-          <option value="SHADOW">SHADOW</option>
-          <option value="SUPERVISED">SUPERVISED</option>
-          <option value="POLICY_BASED">POLICY_BASED</option>
-        </select>
-      </label>
-      <button type="button" className="primary" disabled={!issueId} onClick={() => run(() => api.startRun(issueId!, issueTitle || `Remediate ${issueId}`, mode))}>Start</button>
-      <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.pauseRun(issueId!))}>Pause</button>
-      <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.resumeRun(issueId!))}>Resume</button>
-      <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.cancelRun(issueId!))}>Cancel</button>
-      <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.requestHuman(issueId!))}>Request Human</button>
-      <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.resetRun(issueId!))}>Reset</button>
-      <button type="button" className="ghost danger-btn" onClick={() => run(async () => { await (killOn ? api.disengageKillSwitch() : api.engageKillSwitch()); setKillOn(!killOn); })}>
-        {killOn ? "Disengage Kill Switch" : "Kill Switch"}
-      </button>
-      <input aria-label="New issue ID" style={{ width: 95 }} value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="INC-2060" />
-      <input aria-label="Custom ticket description" style={{ minWidth: 220 }} value={newText} onChange={(e) => setNewText(e.target.value)} placeholder="Type live ticket (e.g. Print spooler down on PRN-SRV-01)" />
-      <button type="button" className="primary" disabled={newText.trim().length < 3} onClick={() => {
-        const targetId = /^INC-\d{4,8}$/.test(newId.trim()) ? newId.trim() : "INC-2060";
-        void run(() => api.startRun(targetId, newText.trim(), mode));
-      }}>Submit Ticket</button>
+      <div className="controls-row">
+        <label>
+          Mode{" "}
+          <select aria-label="Execution mode" value={mode} onChange={(e) => { setMode(e.target.value); if (issueId) void run(() => api.switchMode(issueId, e.target.value)); }}>
+            <option value="SHADOW">SHADOW</option>
+            <option value="SUPERVISED">SUPERVISED</option>
+            <option value="POLICY_BASED">POLICY_BASED</option>
+          </select>
+        </label>
+        <button type="button" className="primary" disabled={!issueId} onClick={() => run(() => api.startRun(issueId!, issueTitle || `Remediate ${issueId}`, mode))}>Start</button>
+        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.pauseRun(issueId!))}>Pause</button>
+        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.resumeRun(issueId!))}>Resume</button>
+        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.cancelRun(issueId!))}>Cancel</button>
+        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.requestHuman(issueId!))}>Request Human</button>
+        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.resetRun(issueId!))}>Reset</button>
+        <button type="button" className="ghost danger-btn" onClick={() => run(async () => { await (killOn ? api.disengageKillSwitch() : api.engageKillSwitch()); setKillOn(!killOn); })}>
+          {killOn ? "Disengage Kill Switch" : "Kill Switch"}
+        </button>
+      </div>
+      <div className="controls-row">
+        <input aria-label="New issue ID" style={{ width: 105 }} value={newId} onChange={(e) => setNewId(e.target.value)} placeholder="INC-2060" />
+        <input aria-label="Custom ticket description" className="ticket-input" value={newText} onChange={(e) => setNewText(e.target.value)} placeholder="Type live ticket (e.g. Please unblock Code.exe for Pradeep)" />
+        <button type="button" className="primary" disabled={newText.trim().length < 3} onClick={() => {
+          const targetId = /^INC-\d{4,8}$/.test(newId.trim()) ? newId.trim() : "INC-2060";
+          void run(() => api.startRun(targetId, newText.trim(), mode));
+        }}>Submit Ticket</button>
+      </div>
       {error && <span role="alert" className="error-text">{error}</span>}
     </div>
   );

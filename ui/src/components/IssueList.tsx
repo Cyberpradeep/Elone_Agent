@@ -9,9 +9,32 @@ interface Props {
 }
 
 export function IssueList({ issues, error, selected, onSelect }: Props) {
+  const runningCount = issues?.filter((i) => !i.final_status && !["RECEIVED", "AWAITING_APPROVAL", "COMPLETED"].includes(i.state)).length ?? 0;
+  const awaitingCount = issues?.filter((i) => !i.final_status && i.state === "AWAITING_APPROVAL").length ?? 0;
+  const closedCount = issues?.filter((i) => Boolean(i.final_status) || i.state === "COMPLETED").length ?? 0;
+
   return (
     <nav className="panel issue-list" aria-label="Issues">
-      <h2 className="panel-title">Issues</h2>
+      <h2 className="panel-title">
+        <span>Issues</span>
+        {issues && <span className="mono">{issues.length} open</span>}
+      </h2>
+      {issues && issues.length > 0 && (
+        <div className="kpi-strip" aria-label="Issue summary">
+          <div className="kpi-mini tone-info">
+            <b>{runningCount}</b>
+            <span>Running</span>
+          </div>
+          <div className="kpi-mini tone-warn">
+            <b>{awaitingCount}</b>
+            <span>Awaiting</span>
+          </div>
+          <div className="kpi-mini tone-ok">
+            <b>{closedCount}</b>
+            <span>Closed</span>
+          </div>
+        </div>
+      )}
       {error && (
         <p role="alert" className="error-text">
           Could not load issues: {error}

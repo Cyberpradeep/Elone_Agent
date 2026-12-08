@@ -15,6 +15,15 @@ import { ToolsTab } from "./components/ToolsTab";
 import { useEventStream, usePolling } from "./hooks";
 
 const TOKEN_KEY = "elone.console.token";
+const THEME_KEY = "elone-theme";
+
+function readTheme(): "dark" | "light" {
+  try {
+    const t = localStorage.getItem(THEME_KEY);
+    if (t === "light" || t === "dark") return t;
+  } catch { /* ignore */ }
+  return "dark";
+}
 
 const TABS = [
   { id: "terminal", label: "Live terminal" },
@@ -63,6 +72,20 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("terminal");
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [theme, setTheme] = useState<"dark" | "light">(readTheme);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch { /* ignore */ }
+      if (typeof document !== "undefined") {
+        document.documentElement.setAttribute("data-theme", next);
+      }
+      return next;
+    });
+  }, []);
 
   const issues = usePolling(api.listIssues, 2000, "issues");
   const issueId = selected ?? issues.data?.[0]?.issue_id ?? null;
@@ -109,11 +132,29 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   return (
     <div className="console">
       <header className="topbar">
-        <h1>SOP Execution Console</h1>
-        <span className="muted">{issue ? `${issue.issue_id} · ${issue.sop_id ?? "no SOP"} · ${issue.mode ?? "mode not set"}` : ""}</span>
-        <button type="button" className="ghost" onClick={onSignOut}>
-          Sign out
-        </button>
+        <div className="brand-lockup">
+          <div className="brand-logo-badge" aria-hidden="true">E</div>
+          <div className="brand-title-col">
+            <h1>
+              SOP Execution Console <span className="brand-tag">EXECUTION</span>
+            </h1>
+            <span className="muted" style={{ fontSize: 12 }}>
+              {issue ? `${issue.issue_id} · ${issue.sop_id ?? "no SOP"} · ${issue.mode ?? "SUPERVISED"}` : "Governance Hub · Real + Safe Automation"}
+            </span>
+          </div>
+        </div>
+        <div className="top-chips">
+          <span className="top-pill">Source <b>Governance Hub</b></span>
+          {issue && <span className="top-pill">State <b>{issue.state}</b></span>}
+        </div>
+        <div className="top-actions">
+          <button type="button" className="ghost" aria-label="Toggle theme" onClick={toggleTheme}>
+            {theme === "dark" ? "Light theme" : "Dark theme"}
+          </button>
+          <button type="button" className="ghost" onClick={onSignOut}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       <IssueList issues={issues.data} error={issues.error} selected={issueId} onSelect={setSelected} />
