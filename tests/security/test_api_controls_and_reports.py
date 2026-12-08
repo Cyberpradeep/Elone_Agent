@@ -237,3 +237,31 @@ def test_hub_webhook_verification_and_legacy_server_lockdown(api_env):
         "provider": "windows", "category": "ops", "sop_title": "x", "sop_description": "x",
         "required_entities": [], "trigger_words": [], "steps": [],
     }).status_code == 410
+
+
+def test_reset_invalidates_prior_approval_and_allows_reapproval(api_env):
+    """Resetting an issue must invalidate old plan_hash approvals so Run #2 starts PENDING cleanly."""
+    client, rt, _, _ = api_env
+    op1 = _auth("op.1", ["operator"], clearance=3)
+    op2 = _auth("op.2", ["operator"], clearance=3)
+
+    s1 = client.post("/api/v1/runs/INC-2042/start", json={"raw_text": "DNS resolution failing on WKS-0142", "requested_mode": "SUPERVISED"}, headers=op1)
+    assert s1.status_code == 200
+    plan_hash = s1.json()["plan_hash"]
+    assert client.post("/api/v1/plans/INC-2042/approve", json={"plan_hash": plan_hash}, headers=op2).status_code == 200
+    assert client.post("/api/v1/runs/INC-2042/resume", headers=op2).json()["workflow_state"] == "COMPLETED"
+
+    # Reset and run again (produces same plan_hash)
+    assert client.post("/api/v1/runs/INC-2042/reset", headers=op1).status_code == 200
+    s2 = client.post("/api/v1/runs/INC-2042/start", json={"raw_text": "DNS resolution failing on WKS-0142", "requested_mode": "SUPERVISED"}, headers=op1)
+    assert s2.status_code == 200 and s2.json()["workflow_state"] == "AWAITING_APPROVAL"
+
+    gate2 = client.get("/api/v1/plans/INC-2042/approvals", headers=op2)
+    assert gate2.status_code == 200
+    body2 = gate2.json()
+    assert body2["is_authorized"] is False
+    assert body2["record"]["status"] == "PENDING"
+    assert body2["record"]["approver_ids"] == []
+
+    assert client.post("/api/v1/plans/INC-2042/approve", json={"plan_hash": plan_hash}, headers=op2).status_code == 200
+    assert client.post("/api/v1/runs/INC-2042/resume", headers=op2).json()["workflow_state"] == "COMPLETED"

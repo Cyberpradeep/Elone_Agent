@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.auth import AuthenticatedUser, get_current_user, verify_tenant_access
 from api.routes_approvals import GLOBAL_APPROVAL_MANAGER
 from api.routes_plans import GLOBAL_PLAN_REGISTRY
+from approvals import invalidate_requests_for_plan
 from autonomy.modes import UnqualifiedAutonomyError
 from contracts.audit import AuditEventTypeEnum
 from contracts.issue import IssuePriorityEnum, IssueSourceEnum
@@ -192,10 +193,15 @@ async def reset_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depend
     rt.kill_switch.disengage_thread(issue_id)
     rt.pause_controller.resume(f"{user.tenant_id}:{issue_id}")
     rt.pause_controller.resume(issue_id)
-    rt._runs.pop((user.tenant_id, issue_id), None)
+    ctx = rt._runs.pop((user.tenant_id, issue_id), None)
     with _LOCK:
         _RUN_RESULTS.pop((user.tenant_id, issue_id), None)
-    GLOBAL_PLAN_REGISTRY._store.pop(issue_id, None)
+    entry = GLOBAL_PLAN_REGISTRY._store.pop(issue_id, None)
+    old_hash = ctx.plan.plan_hash if ctx is not None else (entry["plan"].plan_hash if entry else None)
+    if old_hash:
+        invalidate_requests_for_plan(rt.approval_manager, old_hash, reason="Issue reset by operator")
+        if rt.approval_manager is not GLOBAL_APPROVAL_MANAGER:
+            invalidate_requests_for_plan(GLOBAL_APPROVAL_MANAGER, old_hash, reason="Issue reset by operator")
     rt.issues.update(user.tenant_id, issue_id, state=EngineStateEnum.RECEIVED.value, steps_done=0)
     return {"issue_id": issue_id, "state": "RESET"}
 

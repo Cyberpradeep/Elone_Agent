@@ -61,11 +61,15 @@ def _record_approval_audit(issue_id: str, tenant_id: str, event_name: str, actor
 
 
 def _get_or_create_request(plan: ExecutionPlan, requester_id: str):
-    """Resolve active approval request for plan or create new one."""
+    """Resolve active (non-invalidated) approval request for plan or create new one."""
+    from contracts.approval import ApprovalStatusEnum
+
     with GLOBAL_APPROVAL_MANAGER._lock:
-        for r_id, req in GLOBAL_APPROVAL_MANAGER._requests.items():
+        for r_id, req in reversed(list(GLOBAL_APPROVAL_MANAGER._requests.items())):
             if req.plan_hash == plan.plan_hash:
-                return req
+                rec = GLOBAL_APPROVAL_MANAGER._records.get(r_id)
+                if rec is None or rec.status != ApprovalStatusEnum.INVALIDATED:
+                    return req
     return GLOBAL_APPROVAL_MANAGER.create_request(plan=plan, requester_id=requester_id)
 
 
