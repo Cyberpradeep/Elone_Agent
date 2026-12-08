@@ -40,6 +40,31 @@ from hub_client.webhooks import HubWebhookReceiver  # noqa: E402
 from orchestrator.runtime import EngineRuntime  # noqa: E402
 from tools.adapters.mock import build_mock_registry  # noqa: E402
 
+_DEFAULT_ENTITY_SAMPLES = {
+    "hostname": "PRN-SRV-01",
+    "executable": "Code.exe",
+    "service_name": "Spooler",
+    "gateway_ip": "10.0.0.1",
+    "port": "8080",
+    "employee_id": "EL-001",
+    "manager_name": "Alice Smith",
+    "department": "Engineering",
+    "phone_last4": "4321",
+}
+
+
+def _build_md_seed_issues(hub: MockHubService, loaded_ids: list[str]) -> list[tuple[str, str, str, str]]:
+    """Build clickable sample issues in the left sidebar for every loaded .md SOP."""
+    by_id = {item["sop_id"]: item for item in hub.list_sops(status="published", tenant_id=TENANT)}
+    seeds = []
+    for idx, sop_id in enumerate(loaded_ids, start=3101):
+        info = by_id.get(sop_id) or {}
+        req = [e for e in (info.get("required_entities") or []) if e not in {"ticket_id", "email"}]
+        entity_kv = ", ".join(f"{e}={_DEFAULT_ENTITY_SAMPLES.get(e, f'sample-{e}')}" for e in req)
+        title_base = str(info.get("title") or sop_id)
+        raw_prompt = f"{sop_id} ({entity_kv}) - {title_base}" if entity_kv else f"{sop_id}: {title_base}"
+        seeds.append((f"INC-{idx}", raw_prompt[:200], "P2", sop_id))
+    return seeds
 TENANT = "tenant-northwind"
 SEED_ISSUES = [
     ("INC-2041", "Print spooler service stuck on PRN-SRV-01, users cannot print.", "P2", "SOP-WIN-014"),
@@ -91,13 +116,15 @@ def main() -> None:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
     telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService(include_pilot_sops=not args.md_only)
+    md_loaded_ids: list[str] = []
     if not args.no_md:
         md_target = args.md_dir or (default_md_dir if os.path.isdir(default_md_dir) else None)
         if md_target:
             md_report = hub.load_markdown_directory(md_target, tenant_id=TENANT, binding_registry=bindings)
+            md_loaded_ids = list(md_report["loaded"])
             logging.getLogger("console").info(
                 "Loaded .md SOPs from %s: loaded=%s rejected=%s",
-                md_target, md_report["loaded"], [r["path"] for r in md_report["rejected"]],
+                md_target, md_loaded_ids, [r["path"] for r in md_report["rejected"]],
             )
     scorecard = AutonomyScorecard(qualification_threshold=args.threshold)
     disable_llm = args.no_llm or os.getenv("ELONE_DISABLE_LIVE_LLM") == "1"
@@ -111,7 +138,8 @@ def main() -> None:
         a1_classifier=a1_classifier,
     )
     if not args.no_seed:
-        for iid, title, prio, sop_id in SEED_ISSUES:
+        seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids)
+        for iid, title, prio, sop_id in seed_rows:
             issues.upsert(IssueSummary(issue_id=iid, tenant_id=TENANT, title=title, priority=prio, sop_id=sop_id, mode="SUPERVISED", state="RECEIVED"))
 
     configure_console_services(ConsoleServices(registry, audit, evidence, telemetry, issues))
