@@ -99,6 +99,7 @@ class _Run:
         self.key = compute_idempotency_key(ctx.issue_id, ctx.plan_hash, ctx.step.step_number)
         self.invocations: List[ToolInvocation] = []
         self.evidence: List[Evidence] = []
+        self.started_perf: float = time.perf_counter()
 
     def any_unknown(self) -> bool:
         return any(i.outcome == InvocationOutcomeEnum.TIMEOUT_UNKNOWN for i in self.invocations)
@@ -271,10 +272,17 @@ class StepExecutor:
             error_code=error_code,
             message=message[:2000],
         )
+        duration_ms = max(0, int((time.perf_counter() - run.started_perf) * 1000))
         if not self._audit(ctx, AuditEventTypeEnum.STEP_FINISHED, {
+            "tool": ctx.step.tool_name,
+            "operation": ctx.step.operation,
+            "title": ctx.step.title,
             "status": status.value,
             "error_code": error_code,
             "attempts": result.attempts,
+            "retries": max(0, result.attempts - 1),
+            "duration_ms": duration_ms,
+            "message": message[:500],
             "evidence_ids": [e.evidence_id for e in run.evidence],
         }):
             logger.critical("STEP_FINISHED for %s step %s could not be audited", ctx.issue_id, ctx.step.step_number)
@@ -335,8 +343,12 @@ class StepExecutor:
 
         # 4. Attempts
         for attempt in range(1, self.policy.max_attempts + 1):
+            backoff_ms = 0
+            retry_reason = last.error_code if last else None
             if attempt > 1:
-                self._sleep(self.policy.delay_before(attempt, self._rng))
+                delay = self.policy.delay_before(attempt, self._rng)
+                backoff_ms = max(0, int(round(delay * 1000)))
+                self._sleep(delay)
                 if self._stopped(ctx):
                     return self._finish(run, StepStatusEnum.STOPPED, "KILL_SWITCH",
                                         f"Kill switch engaged before attempt {attempt}")
@@ -346,9 +358,15 @@ class StepExecutor:
                         return self._finish(run, self._refusal_status(run), problem,
                                             f"Lost the resource lock before attempt {attempt}")
 
-            if not self._audit(ctx, AuditEventTypeEnum.TOOL_INVOKED,
-                               {"phase": "intent", "attempt": attempt, "tool": step.tool_name,
-                                "operation": step.operation, "idempotency_key": run.key}):
+            intent_payload: Dict[str, Any] = {
+                "phase": "intent", "attempt": attempt, "tool": step.tool_name,
+                "operation": step.operation, "idempotency_key": run.key,
+            }
+            if attempt > 1:
+                intent_payload["backoff_ms"] = backoff_ms
+                if retry_reason:
+                    intent_payload["retry_reason"] = retry_reason
+            if not self._audit(ctx, AuditEventTypeEnum.TOOL_INVOKED, intent_payload):
                 return self._finish(run, self._refusal_status(run), "AUDIT_UNAVAILABLE",
                                     f"Audit store unavailable before attempt {attempt}: no audit, no action")
 

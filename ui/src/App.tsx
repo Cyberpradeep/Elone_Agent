@@ -1,8 +1,10 @@
 import { useCallback, useMemo, useState } from "react";
 import { createApi, type Api } from "./api/client";
+import type { EvidenceRecord } from "./api/types";
 import { AgentMonitor } from "./components/AgentMonitor";
 import { AuditTab } from "./components/AuditTab";
 import { AutonomyTab } from "./components/AutonomyTab";
+import { EvidenceModal } from "./components/EvidenceModal";
 import { ExecutionPlanTab } from "./components/ExecutionPlanTab";
 import { IssueList } from "./components/IssueList";
 import { LiveTerminal } from "./components/LiveTerminal";
@@ -74,6 +76,11 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const [theme, setTheme] = useState<"dark" | "light">(readTheme);
 
+  const [evdId, setEvdId] = useState<string | null>(null);
+  const [evdRecord, setEvdRecord] = useState<EvidenceRecord | null>(null);
+  const [evdLoading, setEvdLoading] = useState(false);
+  const [evdError, setEvdError] = useState<string | null>(null);
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next = prev === "dark" ? "light" : "dark";
@@ -85,6 +92,31 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
       }
       return next;
     });
+  }, []);
+
+  const inspectEvidence = useCallback(async (id: string) => {
+    setEvdId(id);
+    setEvdRecord(null);
+    setEvdError(null);
+    if (!api.getEvidence) {
+      setEvdError("Evidence lookup API is not configured.");
+      return;
+    }
+    setEvdLoading(true);
+    try {
+      const rec = await api.getEvidence(id);
+      setEvdRecord(rec);
+    } catch (err) {
+      setEvdError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEvdLoading(false);
+    }
+  }, [api]);
+
+  const closeEvidence = useCallback(() => {
+    setEvdId(null);
+    setEvdRecord(null);
+    setEvdError(null);
   }, []);
 
   const issues = usePolling(api.listIssues, 2000, "issues");
@@ -146,6 +178,9 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
         <div className="top-chips">
           <span className="top-pill">Source <b>Governance Hub</b></span>
           {issue && <span className="top-pill">State <b>{issue.state}</b></span>}
+          {issue && issue.steps_total > 0 && (
+            <span className="top-pill">Progress <b>{issue.steps_done}/{issue.steps_total} steps</b></span>
+          )}
         </div>
         <div className="top-actions">
           <button type="button" className="ghost" aria-label="Toggle theme" onClick={toggleTheme}>
@@ -161,7 +196,25 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
 
       <main className="centre">
         <StateStrip state={issue?.state ?? null} />
-        <RunControls api={api} issueId={issueId} issueTitle={issue?.title ?? null} currentMode={issue?.mode ?? null} onRefresh={issues.refresh} />
+        <RunControls
+          api={api}
+          issueId={issueId}
+          issueTitle={issue?.title ?? null}
+          issueState={issue?.state ?? null}
+          currentMode={issue?.mode ?? null}
+          onSelectIssue={setSelected}
+          onRefresh={issues.refresh}
+        />
+        {issue?.state === "AWAITING_APPROVAL" && tab !== "plan" && (
+          <div className="gate-banner" role="status">
+            <span>
+              <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>. Sign off the compiled plan before tools can execute.
+            </span>
+            <button type="button" className="primary" onClick={() => setTab("plan")}>
+              Review &amp; Approve Plan
+            </button>
+          </div>
+        )}
         <div role="tablist" className="tabs" aria-label="Run views">
           {TABS.map((t) => (
             <button
@@ -179,14 +232,33 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
         <div role="tabpanel" className="tab-panel">
           {!issueId && tab !== "autonomy" && tab !== "how" && <p className="muted">Select an issue.</p>}
           {issueId && tab === "terminal" && (
-            <LiveTerminal items={stream.items} status={stream.status} missedEvents={stream.missedEvents} />
+            <LiveTerminal
+              items={stream.items}
+              status={stream.status}
+              missedEvents={stream.missedEvents}
+              onInspectEvidence={inspectEvidence}
+            />
           )}
           {issueId && tab === "tools" && (
             <ToolsTab required={required.data} registry={registry.data} error={registry.error ?? required.error} />
           )}
-          {issueId && tab === "audit" && <AuditTab events={audit.data} error={audit.error} onVerify={verify} />}
-          {issueId && tab === "plan" && <ExecutionPlanTab plan={plan.data} approvals={approvals.data} error={plan.error} onApprove={approve} onReject={reject} />}
-          {issueId && tab === "report" && <ReportTab report={report.data} error={report.error} />}
+          {issueId && tab === "audit" && (
+            <AuditTab events={audit.data} error={audit.error} onVerify={verify} onInspectEvidence={inspectEvidence} />
+          )}
+          {issueId && tab === "plan" && (
+            <ExecutionPlanTab
+              plan={plan.data}
+              approvals={approvals.data}
+              error={plan.error}
+              events={stream.items}
+              onInspectEvidence={inspectEvidence}
+              onApprove={approve}
+              onReject={reject}
+            />
+          )}
+          {issueId && tab === "report" && (
+            <ReportTab report={report.data} error={report.error} onInspectEvidence={inspectEvidence} />
+          )}
           {tab === "autonomy" && <AutonomyTab data={scorecards.data} error={scorecards.error} onPromote={promote} />}
           {tab === "how" && (
             <section className="track-a" aria-label="How it works">
@@ -207,6 +279,14 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
       {showPopup && issue && (
         <ResultPopup issue={issue} onClose={() => setDismissed((prev) => new Set(prev).add(issue.issue_id))} />
       )}
+
+      <EvidenceModal
+        evidenceId={evdId}
+        record={evdRecord}
+        loading={evdLoading}
+        error={evdError}
+        onClose={closeEvidence}
+      />
     </div>
   );
 }

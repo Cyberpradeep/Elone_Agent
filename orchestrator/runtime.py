@@ -5,7 +5,7 @@ discovery, locks, execution, verification, audit, evidence, and reporting into o
 fail-closed runtime without modifying Track B internals.
 """
 
-import logging, re, uuid
+import logging, re, time, uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +35,7 @@ from contracts.policy import EnvironmentEnum, RiskLevelEnum
 from contracts.sop import SOPReference, SignedSOPPayload
 from contracts.state import EngineStateEnum
 from contracts.verification import FinalStatusEnum, RunOutcome, StepVerification
+from events.telemetry import TelemetryCollector, agent_span, get_tracer
 from hub_client.client import check_sop_clearance_or_raise, scan_sop_payload_secrets_or_raise
 from hub_client.crypto import verify_canonical_signature_or_raise
 from hub_client.mock_hub import MockHubService
@@ -140,6 +141,7 @@ class _RunContext:
     variables: Dict[str, Any] = field(default_factory=dict)
     step_results: List[StepExecutionResult] = field(default_factory=list)
     verifications: List[StepVerification] = field(default_factory=list)
+    run_started_perf: float = field(default_factory=time.perf_counter)
     completed_steps: int = 0
 
 
@@ -159,6 +161,7 @@ class EngineRuntime:
         plan_cache: Optional[PlanCache] = None, kill_switch: Optional[KillSwitch] = None,
         pause_controller: Optional[PauseController] = None, summarizer: Optional[RunSummarizer] = None,
         a1_classifier: Optional[SafeLLMA1TriageClient] = None,
+        telemetry: Optional[TelemetryCollector] = None, tracer: Optional[Any] = None,
         sleep: Callable[[float], None] = lambda _: None, call_timeout_seconds: Optional[float] = 1.0,
     ):
         self.mock_hub = hub_service or MockHubService()
@@ -200,6 +203,8 @@ class EngineRuntime:
         )
         self.verifier = StepVerifier(self.registry, self.audit_store, sleep=sleep, call_timeout_seconds=call_timeout_seconds)
         self.summarizer = summarizer or RunSummarizer(None)
+        self.telemetry = telemetry or TelemetryCollector()
+        self.tracer = tracer or get_tracer()
         self.report_generator = ReportGenerator(self.audit_store, self.evidence_store)
         self._runs: Dict[Tuple[str, str], _RunContext] = {}
 
@@ -249,6 +254,7 @@ class EngineRuntime:
         approval_request: Optional[ApprovalRequest] = None, results: Optional[List[StepExecutionResult]] = None,
         verifications: Optional[List[StepVerification]] = None, blocked_reason: Optional[str] = None,
         override_state: Optional[EngineStateEnum] = None, record_scorecard: bool = False, sop_id: Optional[str] = None,
+        duration_ms: Optional[int] = None,
     ) -> EngineRunResult:
         res_list, ver_list = results or [], verifications or []
         store_run_evidence(self.evidence_store, res_list, ver_list)
@@ -256,8 +262,15 @@ class EngineRuntime:
         if record_scorecard and sop_id:
             self.scorecard.record_run(sop_id, success=(outcome.final_status == FinalStatusEnum.SUCCESS), mode=effective_mode, reason=blocked_reason, environment=environment)
         ev = AuditEventTypeEnum.RUN_COMPLETED if outcome.final_status == FinalStatusEnum.SUCCESS else AuditEventTypeEnum.RUN_STOPPED
-        self._audit(ev, issue_id, tenant_id, "engine_runtime", {"final_status": outcome.final_status.value, "reasons": list(outcome.reasons)})
-        summary = self.summarizer.summarize(outcome, plan, res_list, ver_list)
+        self._audit(ev, issue_id, tenant_id, "engine_runtime", {
+            "final_status": outcome.final_status.value,
+            "reasons": list(outcome.reasons),
+            "steps_executed": len(res_list),
+            "steps_total": len(plan.steps) if plan else 0,
+            "duration_ms": duration_ms,
+        })
+        with agent_span(self.telemetry, self.tracer, tenant_id, issue_id, "a6_verifier", "Summarize run outcome"):
+            summary = self.summarizer.summarize(outcome, plan, res_list, ver_list)
         report = self.report_generator.build(outcome, plan, res_list, ver_list, summary.text, summary.generated_by)
         state = override_state or _OUTCOME_TO_STATE.get(outcome.final_status, EngineStateEnum.NEEDS_HUMAN)
         self.issues.set_outcome(outcome, state=state.value)
@@ -269,11 +282,13 @@ class EngineRuntime:
         )
 
     def _finalize_ctx(self, ctx: _RunContext, **kw: Any) -> EngineRunResult:
+        duration_ms = max(0, int((time.perf_counter() - ctx.run_started_perf) * 1000))
         return self._finalize(
             run_id=ctx.run_id, issue_id=ctx.issue_id, tenant_id=ctx.tenant_id,
             effective_mode=ctx.effective_mode, environment=ctx.environment, plan=ctx.plan,
             discovery=ctx.discovery, policy=ctx.policy, approval_request=ctx.approval_request,
-            results=list(ctx.step_results), verifications=list(ctx.verifications), sop_id=ctx.sop.sop.sop_id, **kw,
+            results=list(ctx.step_results), verifications=list(ctx.verifications), sop_id=ctx.sop.sop.sop_id,
+            duration_ms=duration_ms, **kw,
         )
 
     def _abort_pre_plan(self, run_id: str, issue_id: str, tenant_id: str, mode: ExecutionModeEnum, reason: str, state: EngineStateEnum) -> EngineRunResult:
@@ -290,26 +305,65 @@ class EngineRuntime:
     ) -> EngineRunResult:
         from api.console_services import IssueSummary
         run_id = f"run-{uuid.uuid4().hex[:12]}"
+        run_started_perf = time.perf_counter()
         self.issues.upsert(IssueSummary(
             issue_id=issue_id, tenant_id=tenant_id, title=(raw_text or issue_id)[:120],
             priority=_PRIORITY_SHORT[priority], state=EngineStateEnum.RECEIVED.value,
         ))
-        self._audit(AuditEventTypeEnum.ISSUE_RECEIVED, issue_id, tenant_id, "a1_intake", {"source": source.value})
         if self._is_killed(tenant_id, issue_id):
+            self._audit(AuditEventTypeEnum.ISSUE_RECEIVED, issue_id, tenant_id, "a1_intake", {
+                "source": source.value,
+                "priority": _PRIORITY_SHORT[priority],
+                "requested_mode": requested_mode.value,
+                "raw_text_preview": (raw_text or "")[:180],
+            })
             return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, "KILL_SWITCH_ENGAGED", EngineStateEnum.STOPPED_KILL_SWITCH)
 
         try:
-            intake = intake_ticket(
-                raw_text=raw_text, tenant_id=tenant_id, issue_id=issue_id, customer_email=customer_email,
-                source=source, priority=priority, knowledge_cache=self.knowledge_cache,
-                hub_client=self.hub_client, llm_classifier=self.a1_classifier,
-            )
+            a1_t0 = time.perf_counter()
+            with agent_span(self.telemetry, self.tracer, tenant_id, issue_id, "a1_intake", "Intake, sanitize, and match SOP") as a1_span:
+                intake = intake_ticket(
+                    raw_text=raw_text, tenant_id=tenant_id, issue_id=issue_id, customer_email=customer_email,
+                    source=source, priority=priority, knowledge_cache=self.knowledge_cache,
+                    hub_client=self.hub_client, llm_classifier=self.a1_classifier,
+                )
+                if intake.model_name and (intake.tokens_in or intake.tokens_out):
+                    a1_span.add_tokens(intake.model_name, intake.tokens_in, intake.tokens_out)
+                if intake.prompt_injection_detected:
+                    a1_span.set_error("PROMPT_INJECTION_DETECTED")
+            a1_ms = max(0, int((time.perf_counter() - a1_t0) * 1000))
+            safe_entities = {
+                k: str(v)[:80]
+                for k, v in (intake.issue.entities or {}).items()
+                if not any(s in k.lower() for s in ("password", "secret", "token", "key"))
+            }
+            self._audit(AuditEventTypeEnum.ISSUE_RECEIVED, issue_id, tenant_id, "a1_intake", {
+                "source": source.value,
+                "priority": _PRIORITY_SHORT[priority],
+                "requested_mode": requested_mode.value,
+                "raw_text_preview": (raw_text or "")[:180],
+                "match_source": intake.match_source,
+                "matched_sop": intake.matched_sop.sop_id if intake.matched_sop else None,
+                "confidence": round(float(intake.match_confidence), 3),
+                "detected_intent": intake.detected_intent,
+                "entities": safe_entities,
+                "prompt_injection_detected": intake.prompt_injection_detected,
+                "catalog_cache_hit": intake.catalog_cache_hit,
+                "status_reason": intake.status_reason[:240],
+                "duration_ms": a1_ms,
+            })
             logger.info(
                 "[A1_TRIAGE] issue=%s source=%s intent=%s matched_sop=%s confidence=%.2f",
                 issue_id, intake.match_source, intake.detected_intent,
                 intake.matched_sop.sop_id if intake.matched_sop else "NONE", intake.match_confidence,
             )
         except Exception as exc:
+            self._audit(AuditEventTypeEnum.ISSUE_RECEIVED, issue_id, tenant_id, "a1_intake", {
+                "source": source.value,
+                "priority": _PRIORITY_SHORT[priority],
+                "raw_text_preview": (raw_text or "")[:180],
+                "error": str(exc)[:240],
+            })
             return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, f"INTAKE_FAILED: {exc}", EngineStateEnum.STOPPED_SECURITY_BLOCKED)
 
         if intake.prompt_injection_detected or intake.matched_sop is None:
@@ -317,34 +371,67 @@ class EngineRuntime:
             return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, intake.status_reason, st)
 
         try:
-            signed_sop = self.hub_client.get_sop_by_id(intake.matched_sop.sop_id, tenant_id, requester_clearance=requester_clearance)
-            issue = self._resolve_issue_hostname(intake, raw_text, tenant_id)
-            plan = self.planner.build_plan(issue, signed_sop, cmdb_context=cmdb_context)
+            a2_t0 = time.perf_counter()
+            with agent_span(self.telemetry, self.tracer, tenant_id, issue_id, "a2_planner", f"Build plan for {intake.matched_sop.sop_id}"):
+                signed_sop = self.hub_client.get_sop_by_id(intake.matched_sop.sop_id, tenant_id, requester_clearance=requester_clearance)
+                issue = self._resolve_issue_hostname(intake, raw_text, tenant_id)
+                plan = self.planner.build_plan(issue, signed_sop, cmdb_context=cmdb_context)
+            a2_ms = max(0, int((time.perf_counter() - a2_t0) * 1000))
         except Exception as exc:
             return self._abort_pre_plan(run_id, issue_id, tenant_id, requested_mode, f"PLAN_OR_HUB_BLOCKED: {exc}", EngineStateEnum.STOPPED_SECURITY_BLOCKED)
 
         self.issues.update(tenant_id, issue_id, sop_id=signed_sop.sop.sop_id, steps_total=len(plan.steps), state=EngineStateEnum.PLANNED.value)
         self._audit(AuditEventTypeEnum.PLAN_GENERATED, issue_id, tenant_id, "a2_planner", {
-            "sop_id": signed_sop.sop.sop_id, "version": signed_sop.sop.version, "plan_hash": plan.plan_hash,
+            "sop_id": signed_sop.sop.sop_id,
+            "version": signed_sop.sop.version,
+            "plan_hash": plan.plan_hash,
+            "steps_total": len(plan.steps),
+            "steps_summary": [{"step": s.step_number, "title": s.title, "tool": f"{s.tool_name}.{s.operation}", "execute_if": s.execute_if} for s in plan.steps],
+            "duration_ms": a2_ms,
         })
 
-        discovery = self._discovery_for(tenant_id).discover(plan, tenant_id)
+        a3_t0 = time.perf_counter()
+        with agent_span(self.telemetry, self.tracer, tenant_id, issue_id, "a3_discovery", "CMDB & tool readiness discovery"):
+            discovery = self._discovery_for(tenant_id).discover(plan, tenant_id)
+        a3_ms = max(0, int((time.perf_counter() - a3_t0) * 1000))
         env = discovery.target_environment or EnvironmentEnum.DEV
-        advisories = self.advisory_client.get_advisories(plan).advisories if self.advisory_client else None
-        policy = self.policy_engine.evaluate_plan(plan, env, llm_advisories=advisories)
+        self._audit(AuditEventTypeEnum.TOOL_INVOKED, issue_id, tenant_id, "a3_discovery", {
+            "phase": "discovery",
+            "target_environment": env.value,
+            "steps_ready": sum(1 for s in discovery.steps if s.ready),
+            "steps_total": len(discovery.steps),
+            "blocked_reasons": [r for s in discovery.steps for r in s.blocked_reasons],
+            "hosts": sorted({s.target for s in discovery.steps if s.target}),
+            "duration_ms": a3_ms,
+        })
+
+        a4_t0 = time.perf_counter()
+        with agent_span(self.telemetry, self.tracer, tenant_id, issue_id, "a4_policy", f"Evaluate policy in {env.value}"):
+            advisories = self.advisory_client.get_advisories(plan).advisories if self.advisory_client else None
+            policy = self.policy_engine.evaluate_plan(plan, env, llm_advisories=advisories)
+        a4_ms = max(0, int((time.perf_counter() - a4_t0) * 1000))
         eval_plan = policy.evaluated_plan
         from api.routes_plans import GLOBAL_PLAN_REGISTRY
         GLOBAL_PLAN_REGISTRY.register_plan(issue_id, eval_plan, tenant_id, requester_id)
-        self.issues.update(tenant_id, issue_id, state=EngineStateEnum.POLICY_EVALUATED.value)
+        eff_mode, mode_reason = self.mode_router.resolve_mode(signed_sop.sop.sop_id, requested_mode, env)
+        self.issues.update(tenant_id, issue_id, mode=eff_mode.value, state=EngineStateEnum.POLICY_EVALUATED.value)
         self._audit(AuditEventTypeEnum.POLICY_EVALUATED, issue_id, tenant_id, "a4_policy", {
-            "environment": env.value, "overall_risk": int(policy.overall_risk),
-            "requires_human_approval": policy.requires_human_approval, "required_approver_count": policy.required_approver_count,
+            "environment": env.value,
+            "overall_risk": int(policy.overall_risk),
+            "requires_human_approval": policy.requires_human_approval,
+            "required_approver_count": policy.required_approver_count,
+            "effective_mode": eff_mode.value,
+            "mode_reason": mode_reason,
+            "step_decisions": [
+                {"step": d.step_number, "base": int(d.base_risk), "evaluated": int(d.evaluated_risk), "reason": d.policy_reason}
+                for d in policy.step_decisions
+            ],
+            "duration_ms": a4_ms,
         })
 
-        eff_mode, _ = self.mode_router.resolve_mode(signed_sop.sop.sop_id, requested_mode, env)
         ctx = _RunContext(run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, effective_mode=eff_mode,
                           environment=env, sop=signed_sop, plan=eval_plan, discovery=discovery, policy=policy,
-                          entities=dict(issue.entities))
+                          entities=dict(issue.entities), run_started_perf=run_started_perf)
         self._runs[(tenant_id, issue_id)] = ctx
 
         if eff_mode == ExecutionModeEnum.SHADOW:
@@ -393,14 +480,24 @@ class EngineRuntime:
         return self._execute_and_finalize(ctx)
 
     def _execute_and_finalize(self, ctx: _RunContext) -> EngineRunResult:
+        ctx.run_started_perf = time.perf_counter()
         disc_agent = self._discovery_for(ctx.tenant_id)
-        ctx.discovery = disc_agent.discover(ctx.plan, ctx.tenant_id)
-        blocked_reason, override_state = None, None
-        self.issues.update(ctx.tenant_id, ctx.issue_id, state=EngineStateEnum.EXECUTING.value)
-        try:
-            leases = {l.resource_key: l for l in disc_agent.acquire_locks(ctx.discovery, ctx.run_id)}
-        except Exception as exc:
-            return self._finalize_ctx(ctx, blocked_reason=f"LOCK_ACQUISITION_FAILED: {exc}")
+        lock_t0 = time.perf_counter()
+        with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a3_discovery", "Refresh discovery & acquire resource locks"):
+            ctx.discovery = disc_agent.discover(ctx.plan, ctx.tenant_id)
+            blocked_reason, override_state = None, None
+            self.issues.update(ctx.tenant_id, ctx.issue_id, state=EngineStateEnum.EXECUTING.value)
+            try:
+                leases = {l.resource_key: l for l in disc_agent.acquire_locks(ctx.discovery, ctx.run_id)}
+            except Exception as exc:
+                return self._finalize_ctx(ctx, blocked_reason=f"LOCK_ACQUISITION_FAILED: {exc}")
+        lock_ms = max(0, int((time.perf_counter() - lock_t0) * 1000))
+        if leases:
+            self._audit(AuditEventTypeEnum.TOOL_INVOKED, ctx.issue_id, ctx.tenant_id, "a3_discovery", {
+                "phase": "locks",
+                "locks": [{"resource": k, "fencing_token": v.fencing_token} for k, v in leases.items()],
+                "duration_ms": lock_ms,
+            })
 
         try:
             for step, step_disc in zip(ctx.plan.steps[ctx.completed_steps:], ctx.discovery.steps[ctx.completed_steps:]):
@@ -425,10 +522,22 @@ class EngineRuntime:
                         AuditEventTypeEnum.STEP_FINISHED,
                         ctx.issue_id,
                         ctx.tenant_id,
-                        "engine_runtime",
-                        {"step_number": step.step_number, "status": res.status.value, "execute_if": step.execute_if},
+                        "a5_executor",
+                        {
+                            "step_number": step.step_number,
+                            "title": step.title,
+                            "tool": step.tool_name,
+                            "operation": step.operation,
+                            "status": res.status.value,
+                            "execute_if": step.execute_if,
+                            "message": res.message,
+                            "attempts": 0,
+                            "retries": 0,
+                            "duration_ms": 0,
+                        },
                     )
-                    ver = self.verifier.verify(ctx.plan, step, res)
+                    with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a6_verifier", f"Verify step {step.step_number}: {step.title}"):
+                        ver = self.verifier.verify(ctx.plan, step, res)
                     ctx.step_results.append(res)
                     ctx.verifications.append(ver)
                     ctx.completed_steps += 1
@@ -453,18 +562,43 @@ class EngineRuntime:
                         error_code="MISSING_RUNTIME_VARIABLE",
                         message=str(exc)[:2000],
                     )
-                    ver = self.verifier.verify(ctx.plan, step, res)
+                    self._audit(
+                        AuditEventTypeEnum.STEP_FINISHED,
+                        ctx.issue_id,
+                        ctx.tenant_id,
+                        "a5_executor",
+                        {
+                            "step_number": step.step_number,
+                            "title": step.title,
+                            "tool": step.tool_name,
+                            "operation": step.operation,
+                            "status": res.status.value,
+                            "error_code": res.error_code,
+                            "message": res.message[:500],
+                            "attempts": 0,
+                            "retries": 0,
+                            "duration_ms": 0,
+                        },
+                    )
+                    with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a6_verifier", f"Verify step {step.step_number}: {step.title}"):
+                        ver = self.verifier.verify(ctx.plan, step, res)
                     ctx.step_results.append(res)
                     ctx.verifications.append(ver)
                     ctx.completed_steps += 1
                     break
-                res = self.executor.execute_step(StepContext(
-                    issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, plan_hash=ctx.plan.plan_hash,
-                    run_id=ctx.run_id, step=runtime_step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
-                ))
+                with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a5_executor", f"Step {step.step_number}: {step.title}") as exec_span:
+                    res = self.executor.execute_step(StepContext(
+                        issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, plan_hash=ctx.plan.plan_hash,
+                        run_id=ctx.run_id, step=runtime_step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
+                    ))
+                    if res.error_code:
+                        exec_span.set_error(res.error_code)
                 if res.succeeded:
                     ctx.variables = extract_variables_from_instruction(step.parse_instruction, res.output, ctx.variables)
-                ver = self.verifier.verify(ctx.plan, runtime_step, res)
+                with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a6_verifier", f"Verify step {step.step_number}: {step.title}") as ver_span:
+                    ver = self.verifier.verify(ctx.plan, runtime_step, res)
+                    if ver.result and ver.result.status.value == "FAILED":
+                        ver_span.set_error("VERIFICATION_FAILED")
                 ctx.step_results.append(res)
                 ctx.verifications.append(ver)
                 ctx.completed_steps += 1

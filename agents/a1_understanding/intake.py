@@ -37,6 +37,9 @@ class IntakeResult(BaseModel):
     catalog_cache_hit: bool = False
     detected_intent: Optional[str] = None
     match_source: str = "deterministic"
+    model_name: Optional[str] = None
+    tokens_in: int = 0
+    tokens_out: int = 0
 
 
 def _extract_email(text: str) -> Optional[str]:
@@ -163,6 +166,9 @@ def intake_ticket(
     reason = "Ticket successfully ingested and triaged."
     detected_intent: Optional[str] = None
     match_source = "deterministic"
+    model_name: Optional[str] = None
+    tokens_in = 0
+    tokens_out = 0
 
     if injection_detected:
         reason = f"Security Warning: Prompt injection pattern detected: {matched_patterns}. Body was fenced."
@@ -171,6 +177,9 @@ def intake_ticket(
         if llm_classifier is not None and not injection_detected:
             top_k = rank_top_k_candidates(raw_text, resolved_catalog, tenant_id=tenant_id)
             llm_out = llm_classifier.classify(sanitized_body, [c.sop for c in top_k], tenant_id=tenant_id)
+            model_name = llm_out.model_name
+            tokens_in = llm_out.tokens_in
+            tokens_out = llm_out.tokens_out
             if not llm_out.used_fallback:
                 use_deterministic = False
                 matched_sop = llm_out.matched_sop
@@ -199,4 +208,7 @@ def intake_ticket(
         catalog_cache_hit=cache_hit,
         detected_intent=detected_intent,
         match_source=match_source,
+        model_name=model_name,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
     )

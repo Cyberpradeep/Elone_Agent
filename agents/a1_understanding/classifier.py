@@ -15,7 +15,7 @@ import json
 import logging
 import os
 import time
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -70,6 +70,9 @@ class A1ClassificationOutcome(BaseModel):
     circuit_open: bool = False
     status_reason: str = ""
     latency_ms: int = 0
+    model_name: Optional[str] = None
+    tokens_in: int = 0
+    tokens_out: int = 0
 
 
 def parse_a1_classification_json(raw_text: str) -> LLMClassificationPayload:
@@ -140,6 +143,7 @@ class SafeLLMA1TriageClient:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(self.provider, sanitized_ticket, tenant_candidates)
                 raw_output = future.result(timeout=self.timeout_seconds)
+            usage = getattr(self, "_last_usage", None) or {}
             payload = parse_a1_classification_json(raw_output)
             self.circuit_breaker.record_success()
         except (json.JSONDecodeError, ValueError, TypeError) as exc:
@@ -165,6 +169,8 @@ class SafeLLMA1TriageClient:
             return A1ClassificationOutcome(
                 matched_sop=None, confidence=payload.confidence, detected_intent=payload.intent,
                 requires_human=True, used_fallback=False, latency_ms=latency_ms,
+                model_name=usage.get("model_name"), tokens_in=int(usage.get("tokens_in", 0)),
+                tokens_out=int(usage.get("tokens_out", 0)),
                 status_reason=f"LLM intent '{payload.intent}': no automated SOP applies ({payload.reasoning}).",
             )
 
@@ -173,6 +179,8 @@ class SafeLLMA1TriageClient:
             return A1ClassificationOutcome(
                 matched_sop=None, confidence=0.0, detected_intent=payload.intent,
                 requires_human=True, used_fallback=False, latency_ms=latency_ms,
+                model_name=usage.get("model_name"), tokens_in=int(usage.get("tokens_in", 0)),
+                tokens_out=int(usage.get("tokens_out", 0)),
                 status_reason=f"Rejected unapproved or cross-tenant SOP ID '{picked}' from LLM.",
             )
 
@@ -180,6 +188,8 @@ class SafeLLMA1TriageClient:
             return A1ClassificationOutcome(
                 matched_sop=None, confidence=payload.confidence, detected_intent=payload.intent,
                 requires_human=True, used_fallback=False, latency_ms=latency_ms,
+                model_name=usage.get("model_name"), tokens_in=int(usage.get("tokens_in", 0)),
+                tokens_out=int(usage.get("tokens_out", 0)),
                 status_reason=(
                     f"LLM match confidence {payload.confidence:.2f} below {MIN_CONFIDENCE_THRESHOLD:.2f}; "
                     "human triage required (Edge Case 1)."
@@ -191,6 +201,8 @@ class SafeLLMA1TriageClient:
             return A1ClassificationOutcome(
                 matched_sop=None, confidence=payload.confidence, detected_intent=payload.intent,
                 requires_human=True, used_fallback=False, latency_ms=latency_ms,
+                model_name=usage.get("model_name"), tokens_in=int(usage.get("tokens_in", 0)),
+                tokens_out=int(usage.get("tokens_out", 0)),
                 status_reason=(
                     f"Ambiguous LLM SOP match between '{picked}' ({payload.confidence:.2f}) "
                     f"and '{payload.second_sop_id}' ({payload.second_confidence:.2f}); escalating (Edge Case 2)."
@@ -200,6 +212,8 @@ class SafeLLMA1TriageClient:
         return A1ClassificationOutcome(
             matched_sop=matched, confidence=payload.confidence, detected_intent=payload.intent,
             requires_human=False, used_fallback=False, latency_ms=latency_ms,
+            model_name=usage.get("model_name"), tokens_in=int(usage.get("tokens_in", 0)),
+            tokens_out=int(usage.get("tokens_out", 0)),
             status_reason=f"LLM matched intent '{payload.intent}' -> {matched.sop_id} ({payload.reasoning})",
         )
 
@@ -215,9 +229,30 @@ def build_live_a1_classifier(timeout_seconds: float = 4.0) -> Optional[SafeLLMA1
         logger.warning("Could not initialize live A1 triage LLM client: %s", exc)
         return None
 
+    client_holder: Dict[str, Any] = {}
+
     def _invoke(sanitized_ticket: str, candidates: List[SOPReference]) -> str:
         prompt = format_a1_triage_prompt(sanitized_ticket, candidates)
         resp = llm.invoke(prompt)
+        usage_meta = getattr(resp, "usage_metadata", None) or {}
+        resp_meta = getattr(resp, "response_metadata", None) or {}
+        token_usage = resp_meta.get("token_usage") or {}
+        tokens_in = int(usage_meta.get("input_tokens") or token_usage.get("prompt_tokens") or 0)
+        tokens_out = int(usage_meta.get("output_tokens") or token_usage.get("completion_tokens") or 0)
+        model_name = (
+            resp_meta.get("model_name")
+            or resp_meta.get("model")
+            or getattr(llm, "model_name", None)
+            or getattr(llm, "model", None)
+        )
+        if "client" in client_holder:
+            client_holder["client"]._last_usage = {
+                "model_name": str(model_name) if model_name else None,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+            }
         return str(resp.content if hasattr(resp, "content") else resp)
 
-    return SafeLLMA1TriageClient(provider=_invoke, timeout_seconds=timeout_seconds)
+    client = SafeLLMA1TriageClient(provider=_invoke, timeout_seconds=timeout_seconds)
+    client_holder["client"] = client
+    return client

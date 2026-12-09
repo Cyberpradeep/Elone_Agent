@@ -1,6 +1,7 @@
 import type {
   AuditEventRow,
   ChainVerification,
+  EvidenceRecord,
   ExecutionPlan,
   IssueSummary,
   MonitorData,
@@ -50,6 +51,7 @@ export function createApi(token: string, fetchImpl: typeof fetch = fetch.bind(gl
     requiredTools: (issueId: string) => request<RequiredTool[]>("GET", `/tools/required/${id(issueId)}`),
     auditEvents: (issueId: string) => request<AuditEventRow[]>("GET", `/audit/${id(issueId)}/events`),
     verifyChain: (issueId: string) => request<ChainVerification>("POST", `/audit/${id(issueId)}/verify`),
+    getEvidence: (evidenceId: string) => request<EvidenceRecord>("GET", `/evidence/${id(evidenceId)}`),
     monitor: (issueId: string) => request<MonitorData>("GET", `/monitor/${id(issueId)}/agents`),
     getPlan: (issueId: string) => request<ExecutionPlan>("GET", `/plans/${id(issueId)}`),
     getApprovals: (issueId: string) => request<PlanApprovalsData>("GET", `/plans/${id(issueId)}/approvals`),

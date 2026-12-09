@@ -168,6 +168,7 @@ def main() -> None:
         issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
+        telemetry=telemetry,
         call_timeout_seconds=None if real_shell else 1.0,
     )
     if not args.no_seed:

@@ -92,6 +92,7 @@ export interface AgentStats {
   status: "IDLE" | "WORKING" | "ERROR";
   current_task: string | null;
   calls: number;
+  latency_ms_total?: number;
   latency_ms_last: number | null;
   latency_ms_avg: number | null;
   tokens_in: number;
@@ -101,6 +102,19 @@ export interface AgentStats {
   tool_calls: number;
   retries: number;
   last_error: string | null;
+}
+
+export interface EvidenceRecord {
+  evidence_id: string;
+  tenant_id: string;
+  issue_id: string;
+  step_number: number | null;
+  invocation_id: string | null;
+  kind: string;
+  content: Record<string, unknown>;
+  content_sha256: string;
+  truncated: boolean;
+  captured_at: string;
 }
 
 export interface MonitorData {
@@ -125,6 +139,9 @@ export interface ExecutionStep {
   rollback_step: Record<string, unknown> | null;
   timeout_seconds: number;
   requires_approval: boolean;
+  step_type?: string;
+  execute_if?: string | null;
+  parse_instruction?: string | null;
 }
 
 export interface ExecutionPlan {
@@ -192,7 +209,19 @@ export interface RunReport {
   next_action: string;
   escalate: boolean;
   reasons: string[];
-  steps: { step_number: number; title: string; action: string; risk_level: number; status: string; attempts: number; verification: string; verification_summary: string | null; evidence: { evidence_id: string; kind: string }[] }[];
+  steps: {
+    step_number: number;
+    title: string;
+    action: string;
+    risk_level: number;
+    status: string;
+    attempts: number;
+    error_code?: string | null;
+    message?: string;
+    verification: string;
+    verification_summary: string | null;
+    evidence: { evidence_id: string; kind: string }[];
+  }[];
   approvals: { event_type: string; actor: string; at: string; details: Record<string, unknown> }[];
   audit_events: number;
   audit_chain_valid: boolean;

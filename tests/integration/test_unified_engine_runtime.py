@@ -207,3 +207,7 @@ def test_scenario_d_shadow_mode_runs_governance_without_mutations():
     assert shadow.step_results == []
     assert shadow.policy is not None
     assert shadow.report.audit_chain_valid is True
+
+    agents = {s.agent: s for s in rt.telemetry.snapshot(TENANT, "INC-2050")}
+    assert {"a1_intake", "a2_planner", "a3_discovery", "a4_policy", "a6_verifier"}.issubset(agents.keys())
+    assert all(agents[k].calls >= 1 and agents[k].latency_ms_last is not None for k in ("a1_intake", "a2_planner", "a3_discovery", "a4_policy", "a6_verifier"))

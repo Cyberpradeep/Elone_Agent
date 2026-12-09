@@ -35,15 +35,21 @@ export function StateStrip({ state }: { state: string | null }) {
           );
         })}
       </ol>
-      <ol className="stops" aria-label="Stop states">
-        {STOP_STATES.map((s) => (
-          <li key={s} className={`state state-stop${s === state ? " state-current" : ""}`}
-              aria-current={s === state ? "step" : undefined}>
-            {label(s)}
-          </li>
-        ))}
-      </ol>
-      {state && !stopped && index < 0 && <p className="muted">Unknown state: {state}</p>}
+      {stopped && (
+        <ol className="stops" aria-label="Stop states">
+          {STOP_STATES.map((s) => (
+            <li
+              key={s}
+              className={`state state-stop${s === state ? " state-current" : ""}`}
+              aria-current={s === state ? "step" : undefined}
+            >
+              {label(s)}
+            </li>
+          ))}
+        </ol>
+      )}
+      {state && !stopped && index < 0 && state !== "PAUSED" && <p className="muted">Unknown state: {state}</p>}
+      {state === "PAUSED" && <span className="badge badge-warn">PAUSED</span>}
     </div>
   );
 }

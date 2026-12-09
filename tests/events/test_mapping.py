@@ -84,3 +84,39 @@ def test_tool_result_with_shell_mode_surfaces_mode_and_stdout():
     assert "[real]" in e.message
     assert "exit=0" in e.message
     assert "Code.exe 4120 Console" in e.message
+
+
+def test_enriched_lifecycle_events_and_retry_mapping():
+    intake_evt = _audit(
+        T.ISSUE_RECEIVED,
+        {
+            "match_source": "llm",
+            "matched_sop": "SOP-WIN-014",
+            "confidence": 0.94,
+            "entities": {"hostname": "PRN-SRV-01"},
+            "duration_ms": 215,
+        },
+        actor="a1_intake",
+    )
+    mapped_intake = to_engine_event(intake_evt)
+    assert mapped_intake.status == S.SUCCEEDED
+    assert mapped_intake.duration_ms == 215
+    assert "SOP-WIN-014" in mapped_intake.message and "94%" in mapped_intake.message
+
+    retry_intent = _audit(
+        T.TOOL_INVOKED,
+        {"step_number": 2, "phase": "intent", "tool": "winrm_jea", "operation": "restart_service", "attempt": 2, "retry_reason": "TIMEOUT", "backoff_ms": 250},
+    )
+    mapped_retry = to_engine_event(retry_intent)
+    assert mapped_retry.status == S.WARNING
+    assert mapped_retry.retry == 1
+    assert "backoff=250 ms" in mapped_retry.message
+
+    skipped = _audit(
+        T.STEP_FINISHED,
+        {"step_number": 3, "status": "SKIPPED_CONDITION", "execute_if": "variables.svc_status != 'Running'", "attempts": 0, "duration_ms": 0},
+    )
+    mapped_skip = to_engine_event(skipped)
+    assert mapped_skip.status == S.SUCCEEDED
+    assert "execute_if" in mapped_skip.message
+    assert mapped_skip.duration_ms == 0

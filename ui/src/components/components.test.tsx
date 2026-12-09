@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { describe, expect, it, vi } from "vitest";
 import type { AuditEventRow, StreamItem } from "../api/types";
 import { AuditTab } from "./AuditTab";
+import { EvidenceModal } from "./EvidenceModal";
 import { IssueList } from "./IssueList";
 import { LiveTerminal } from "./LiveTerminal";
 import { LoginGate } from "./LoginGate";
@@ -107,6 +108,13 @@ describe("LiveTerminal", () => {
     expect(screen.getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
     expect(document.querySelector("img")).toBeNull();
   });
+
+  it("opens evidence inspector when clicking an evidence id", () => {
+    const onInspect = vi.fn();
+    render(<LiveTerminal items={items} status="open" missedEvents={false} onInspectEvidence={onInspect} />);
+    fireEvent.click(screen.getByRole("button", { name: "EVD-0123456789ab" }));
+    expect(onInspect).toHaveBeenCalledWith("EVD-0123456789ab");
+  });
 });
 
 describe("AuditTab", () => {
@@ -154,6 +162,55 @@ describe("AuditTab", () => {
     render(<AuditTab events={events} error={null} onVerify={vi.fn(async () => Promise.reject(new Error("HTTP 503")))} />);
     fireEvent.click(screen.getByRole("button", { name: "Verify chain" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 503");
+  });
+
+  it("expands an agent execution dropdown showing detailed logs and evidence triggers", () => {
+    const onInspect = vi.fn();
+    const richEvents: AuditEventRow[] = [
+      {
+        sequence_number: 1, event_id: "EVT-1", event_type: "ISSUE_RECEIVED", issue_id: "INC-2041", tenant_id: "t",
+        timestamp: "2026-11-24T09:00:00", actor: "a1_intake",
+        payload: { match_source: "llm", matched_sop: "SOP-WIN-014", confidence: 0.92, duration_ms: 140 },
+        previous_event_hash: "0".repeat(64), event_hash: "1".repeat(64),
+      },
+      {
+        sequence_number: 2, event_id: "EVT-2", event_type: "STEP_FINISHED", issue_id: "INC-2041", tenant_id: "t",
+        timestamp: "2026-11-24T09:00:01", actor: "a5_executor",
+        payload: { step_number: 1, status: "SUCCEEDED", attempts: 2, retries: 1, duration_ms: 820, evidence_ids: ["EVD-deadbeef12"] },
+        previous_event_hash: "1".repeat(64), event_hash: "2".repeat(64),
+      },
+    ];
+    render(<AuditTab events={richEvents} error={null} onVerify={vi.fn()} onInspectEvidence={onInspect} />);
+    const toggle = screen.getByRole("button", { name: /A5 · Step Executor/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const agentPanel = screen.getByLabelText("Agent executions");
+    expect(within(agentPanel).getByText(/2 attempts, 1 retry/)).toBeInTheDocument();
+    fireEvent.click(within(agentPanel).getByRole("button", { name: "EVD-deadbeef12" }));
+    expect(onInspect).toHaveBeenCalledWith("EVD-deadbeef12");
+  });
+});
+
+describe("EvidenceModal", () => {
+  it("renders command, stdout, stderr, and parsed fields", () => {
+    render(
+      <EvidenceModal
+        evidenceId="EVD-12345678"
+        loading={false}
+        error={null}
+        onClose={() => undefined}
+        record={{
+          evidence_id: "EVD-12345678", tenant_id: "t", issue_id: "INC-2041", step_number: 2,
+          invocation_id: "INV-1", kind: "TOOL_OUTPUT", content_sha256: "a".repeat(64),
+          truncated: false, captured_at: "2026-11-24T09:00:00",
+          content: { output: { mode: "real", command: "Get-Service Spooler", exit_code: 0, stdout: "Running", stderr: "", parsed_fields: { status: "Running" } } },
+        }}
+      />,
+    );
+    expect(screen.getByText("Get-Service Spooler")).toBeInTheDocument();
+    expect(screen.getByText("exit=0")).toBeInTheDocument();
+    expect(screen.getAllByText("Running").length).toBeGreaterThanOrEqual(2);
   });
 });
 
