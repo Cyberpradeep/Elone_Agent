@@ -38,6 +38,7 @@ from events import TelemetryCollector  # noqa: E402
 from events.sse import get_event_bus  # noqa: E402
 from hub_client.mock_hub import MockHubService  # noqa: E402
 from hub_client.webhooks import HubWebhookReceiver  # noqa: E402
+from orchestrator.output_validator import SafeStepOutputValidator, build_live_output_validator  # noqa: E402
 from orchestrator.runtime import EngineRuntime  # noqa: E402
 from shared.asset_lookup import lookup_asset_by_identifier  # noqa: E402
 from tools.adapters.mock import build_mock_registry  # noqa: E402
@@ -161,13 +162,18 @@ def main() -> None:
     scorecard = AutonomyScorecard(qualification_threshold=args.threshold)
     disable_llm = args.no_llm or os.getenv("ELONE_DISABLE_LIVE_LLM") == "1"
     a1_classifier = None if disable_llm else build_live_a1_classifier()
-    logging.getLogger("console").info("A1 triage mode: %s", "bounded-llm + BM25" if a1_classifier else "deterministic-only")
+    output_validator = SafeStepOutputValidator(provider=None) if disable_llm else build_live_output_validator()
+    logging.getLogger("console").info("A1 triage mode: %s | Output validator: %s",
+        "bounded-llm + BM25" if a1_classifier else "deterministic-only",
+        "bounded-llm + deterministic" if (not disable_llm and output_validator.provider) else "deterministic-only",
+    )
 
     rt = EngineRuntime(
         hub_service=hub, registry=registry, cmdb=cmdb, db=db, audit_store=audit, evidence_store=evidence,
         issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
+        output_validator=output_validator,
         telemetry=telemetry,
         call_timeout_seconds=None if real_shell else 1.0,
     )

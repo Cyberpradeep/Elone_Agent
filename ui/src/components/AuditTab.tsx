@@ -16,6 +16,7 @@ const ACTOR_LABELS: Record<string, string> = {
   a3_discovery: "A3 · CMDB Discovery & Locks",
   a4_policy: "A4 · Policy & Risk Engine",
   a5_executor: "A5 · Step Executor",
+  output_validator: "A4 · Output Validator",
   a6_verifier: "A6 · Verification & Summary",
   engine_runtime: "Orchestrator Runtime",
 };
@@ -109,6 +110,13 @@ function summarizeAudit(e: AuditEventRow): ParsedAuditSummary {
       status = "SUCCEEDED";
       const locks = Array.isArray(p.locks) ? p.locks.length : 0;
       summary = `Acquired ${locks} resource lock(s)`;
+    } else if (phase === "output_validation") {
+      const dec = String(p.decision ?? "CONTINUE");
+      const ok = p.step_ok !== false;
+      status = ok ? "SUCCEEDED" : "FAILED";
+      const vars = (p.extracted_variables ?? {}) as Record<string, unknown>;
+      const varTxt = Object.keys(vars).length > 0 ? ` · vars=${JSON.stringify(vars)}` : "";
+      summary = `Validator [${String(p.source ?? "deterministic")}] → ${dec}${varTxt}: ${String(p.reasoning ?? "")}`;
     } else if (phase === "intent") {
       const att = typeof p.attempt === "number" ? p.attempt : 1;
       retries = Math.max(0, att - 1);

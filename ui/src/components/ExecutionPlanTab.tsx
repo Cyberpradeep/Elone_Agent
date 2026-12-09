@@ -22,6 +22,7 @@ interface StepRuntimeState {
   attempts: number;
   retries: number;
   detail: string | null;
+  validationNote: string | null;
   verification: string | null;
   evidenceIds: string[];
 }
@@ -31,7 +32,7 @@ function buildStepMap(events?: StreamItem[], auditEvents?: AuditEventRow[] | nul
   const ensure = (stepNum: number) => {
     let cur = map.get(stepNum);
     if (!cur) {
-      cur = { status: "PENDING", durationMs: null, attempts: 0, retries: 0, detail: null, verification: null, evidenceIds: [] };
+      cur = { status: "PENDING", durationMs: null, attempts: 0, retries: 0, detail: null, validationNote: null, verification: null, evidenceIds: [] };
       map.set(stepNum, cur);
     }
     return cur;
@@ -54,6 +55,9 @@ function buildStepMap(events?: StreamItem[], auditEvents?: AuditEventRow[] | nul
         for (const id of evd) {
           if (typeof id === "string" && !cur.evidenceIds.includes(id)) cur.evidenceIds.push(id);
         }
+      } else if (ev.event_type === "TOOL_INVOKED" && p.phase === "output_validation") {
+        const dec = String(p.decision ?? "CONTINUE");
+        cur.validationNote = `${dec}: ${String(p.reasoning ?? "")}`;
       } else if (ev.event_type === "STEP_FINISHED") {
         cur.status = typeof p.status === "string" ? p.status : cur.status;
         if (typeof p.duration_ms === "number") cur.durationMs = p.duration_ms;
@@ -83,6 +87,8 @@ function buildStepMap(events?: StreamItem[], auditEvents?: AuditEventRow[] | nul
       if (event.duration_ms !== null) cur.durationMs = event.duration_ms;
       if (event.retry !== null) cur.retries = Math.max(cur.retries, event.retry);
       cur.detail = event.message;
+    } else if (event.event_type === "TOOL_INVOKED" && event.agent === "output_validator") {
+      cur.validationNote = event.message;
     } else if (event.event_type === "TOOL_INVOKED" && event.duration_ms !== null) {
       cur.durationMs = (cur.durationMs ?? 0) + event.duration_ms;
       if (event.retry !== null) cur.retries = Math.max(cur.retries, event.retry);
@@ -183,6 +189,7 @@ export function ExecutionPlanTab({ plan, approvals, error, events, auditEvents, 
                           </div>
                         )}
                         {rt?.detail && <div className="step-meta-line muted">{rt.detail}</div>}
+                        {rt?.validationNote && <div className="step-meta-line muted">{rt.validationNote}</div>}
                         {rt && rt.evidenceIds.length > 0 && (
                           <div className="evd-links">
                             {rt.evidenceIds.map((id) =>

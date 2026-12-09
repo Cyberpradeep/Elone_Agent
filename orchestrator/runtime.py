@@ -45,6 +45,10 @@ from orchestrator.md_flow import (
     extract_variables_from_instruction,
     resolve_runtime_step_parameters,
 )
+from orchestrator.output_validator import (
+    SafeStepOutputValidator,
+    StepDecisionEnum,
+)
 from orchestrator.pre_step_guard import verify_pre_step_guard
 from orchestrator.state_graph import ExecutionModeEnum
 from tools.adapters.mock import build_mock_registry
@@ -161,6 +165,7 @@ class EngineRuntime:
         plan_cache: Optional[PlanCache] = None, kill_switch: Optional[KillSwitch] = None,
         pause_controller: Optional[PauseController] = None, summarizer: Optional[RunSummarizer] = None,
         a1_classifier: Optional[SafeLLMA1TriageClient] = None,
+        output_validator: Optional[SafeStepOutputValidator] = None,
         telemetry: Optional[TelemetryCollector] = None, tracer: Optional[Any] = None,
         sleep: Callable[[float], None] = lambda _: None, call_timeout_seconds: Optional[float] = 1.0,
     ):
@@ -179,6 +184,7 @@ class EngineRuntime:
         self.knowledge_cache = knowledge_cache if knowledge_cache is not None else KnowledgeCache()
         self.plan_cache = plan_cache if plan_cache is not None else PlanCache()
         self.a1_classifier = a1_classifier
+        self.output_validator = output_validator or SafeStepOutputValidator()
         if binding_registry is None and hasattr(self.mock_hub, "register_all_bindings"):
             effective_bindings = BindingRegistry()
             self.mock_hub.register_all_bindings(effective_bindings)
@@ -593,8 +599,55 @@ class EngineRuntime:
                     ))
                     if res.error_code:
                         exec_span.set_error(res.error_code)
+
+                remaining_steps = list(ctx.plan.steps[ctx.completed_steps + 1:])
+                val_t0 = time.perf_counter()
+                with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "output_validator", f"Validate step {step.step_number} output") as val_span:
+                    val = self.output_validator.validate_step(
+                        step=runtime_step,
+                        result=res,
+                        remaining_steps=remaining_steps,
+                        entities=ctx.entities,
+                        variables=ctx.variables,
+                    )
+                    if val.model_name and (val.tokens_in or val.tokens_out):
+                        val_span.add_tokens(val.model_name, val.tokens_in, val.tokens_out)
+                    if not val.step_ok:
+                        val_span.set_error("VALIDATOR_FAILED")
+                val_ms = max(0, int((time.perf_counter() - val_t0) * 1000))
+
+                if res.succeeded and not val.step_ok:
+                    res = res.model_copy(update={
+                        "status": StepStatusEnum.BLOCKED,
+                        "error_code": "VALIDATOR_FAILED",
+                        "message": val.reasoning[:500],
+                    })
+
                 if res.succeeded:
-                    ctx.variables = extract_variables_from_instruction(step.parse_instruction, res.output, ctx.variables)
+                    deterministic_vars = extract_variables_from_instruction(step.parse_instruction, res.output, ctx.variables)
+                    ctx.variables = {**deterministic_vars, **val.extracted_variables}
+
+                self._audit(
+                    AuditEventTypeEnum.TOOL_INVOKED,
+                    ctx.issue_id,
+                    ctx.tenant_id,
+                    "output_validator",
+                    {
+                        "step_number": step.step_number,
+                        "phase": "output_validation",
+                        "step_ok": val.step_ok,
+                        "decision": val.decision.value,
+                        "extracted_variables": val.extracted_variables,
+                        "reasoning": val.reasoning,
+                        "source": val.source,
+                        "model_name": val.model_name,
+                        "tokens_in": val.tokens_in,
+                        "tokens_out": val.tokens_out,
+                        "injection_detected": val.injection_detected,
+                        "duration_ms": val_ms,
+                    },
+                )
+
                 with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a6_verifier", f"Verify step {step.step_number}: {step.title}") as ver_span:
                     ver = self.verifier.verify(ctx.plan, runtime_step, res)
                     if ver.result and ver.result.status.value == "FAILED":
@@ -603,7 +656,46 @@ class EngineRuntime:
                 ctx.verifications.append(ver)
                 ctx.completed_steps += 1
                 self.issues.update(ctx.tenant_id, ctx.issue_id, steps_done=ctx.completed_steps)
-                if res.status in _TERMINAL_STEP_FAILURES:
+
+                if res.status in _TERMINAL_STEP_FAILURES or val.decision == StepDecisionEnum.ESCALATE_HUMAN:
+                    break
+
+                if val.decision == StepDecisionEnum.STOP_RESOLVED and remaining_steps:
+                    for rem_step in remaining_steps:
+                        skip_res = StepExecutionResult(
+                            issue_id=ctx.issue_id,
+                            tenant_id=ctx.tenant_id,
+                            step_number=rem_step.step_number,
+                            tool_name=rem_step.tool_name,
+                            operation=rem_step.operation,
+                            status=StepStatusEnum.SKIPPED_CONDITION,
+                            idempotency_key=compute_idempotency_key(ctx.issue_id, ctx.plan.plan_hash, rem_step.step_number),
+                            message=f"Skipped cleanly: {val.reasoning}"[:500],
+                        )
+                        self._audit(
+                            AuditEventTypeEnum.STEP_FINISHED,
+                            ctx.issue_id,
+                            ctx.tenant_id,
+                            "output_validator",
+                            {
+                                "step_number": rem_step.step_number,
+                                "title": rem_step.title,
+                                "tool": rem_step.tool_name,
+                                "operation": rem_step.operation,
+                                "status": skip_res.status.value,
+                                "execute_if": rem_step.execute_if or "STOP_RESOLVED",
+                                "message": skip_res.message,
+                                "attempts": 0,
+                                "retries": 0,
+                                "duration_ms": 0,
+                            },
+                        )
+                        with agent_span(self.telemetry, self.tracer, ctx.tenant_id, ctx.issue_id, "a6_verifier", f"Verify step {rem_step.step_number}: {rem_step.title}"):
+                            skip_ver = self.verifier.verify(ctx.plan, rem_step, skip_res)
+                        ctx.step_results.append(skip_res)
+                        ctx.verifications.append(skip_ver)
+                        ctx.completed_steps += 1
+                        self.issues.update(ctx.tenant_id, ctx.issue_id, steps_done=ctx.completed_steps)
                     break
         finally:
             self.locks.release_all(ctx.run_id)

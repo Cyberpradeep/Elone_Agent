@@ -151,6 +151,18 @@ def to_engine_event(audit: AuditEvent) -> EngineEvent:
             message = f"Resource locks acquired ({len(locks)}): {_safe(res_list, 100)}"
             if isinstance(p.get("duration_ms"), int):
                 duration = p["duration_ms"]
+        elif phase == "output_validation":
+            decision = str(p.get("decision") or "CONTINUE")
+            step_ok = bool(p.get("step_ok", True))
+            status = S.SUCCEEDED if (step_ok and decision in ("CONTINUE", "STOP_RESOLVED")) else S.FAILED
+            ext = p.get("extracted_variables") or {}
+            var_str = ", ".join(f"{k}={v}" for k, v in list(ext.items())[:4]) if isinstance(ext, dict) and ext else ""
+            var_part = f" | vars=[{_safe(var_str, 80)}]" if var_str else ""
+            src = _safe(p.get("source") or "deterministic", 20)
+            reason = _safe(p.get("reasoning") or "", 140)
+            message = f"Validator [{src}] -> {decision}{var_part}: {reason}"
+            if isinstance(p.get("duration_ms"), int):
+                duration = p["duration_ms"]
         elif phase == "result":
             inv = p.get("invocation") or {}
             outcome = str(inv.get("outcome"))
