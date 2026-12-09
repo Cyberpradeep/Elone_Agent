@@ -33,6 +33,7 @@ function fakeApi(issues = [issue(), issue({ issue_id: "INC-2045", title: "Backup
     cancelRun: vi.fn(async () => ({})),
     requestHuman: vi.fn(async () => ({})),
     resetRun: vi.fn(async () => ({})),
+    killSwitchStatus: vi.fn(async () => ({ engaged: false, global_engaged: false, thread_engaged: false })),
     engageKillSwitch: vi.fn(async () => ({ engaged: true })),
     disengageKillSwitch: vi.fn(async () => ({ engaged: false })),
     streamUrl: (id: string) => `/api/v1/events/stream?issue_id=${id}`,
@@ -52,13 +53,46 @@ describe("Console", () => {
     expect(screen.getByRole("log")).toBeInTheDocument();
   });
 
-  it("shows the result popup for a finished issue, once", async () => {
-    render(<Console api={fakeApi()} onSignOut={() => undefined} />);
+  it("does not pop ResultPopup for pre-existing finished issues, but opens once on live completion", async () => {
+    const liveIssues = [
+      issue({ issue_id: "INC-2041", state: "EXECUTING", final_status: null }),
+      issue({
+        issue_id: "INC-2045",
+        title: "Backup failed",
+        state: "COMPLETED",
+        final_status: "FAILED",
+        reasons: ["STEP_2_FAILED:RETRIES_EXHAUSTED"],
+        next_action: "Escalate.",
+      }),
+    ];
+    let currentList = liveIssues;
+    const api = {
+      ...fakeApi(liveIssues),
+      listIssues: vi.fn(async () => currentList),
+    } as unknown as Api;
+
+    render(<Console api={api} onSignOut={() => undefined} />);
     fireEvent.click(await screen.findByText("Backup failed"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    currentList = [
+      issue({ issue_id: "INC-2041", state: "COMPLETED", final_status: "SUCCESS", next_action: "Verify logs." }),
+      liveIssues[1],
+    ];
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent("INC-2045: Stopped: failed");
+    expect(dialog).toHaveTextContent("INC-2041: Resolved");
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("syncs global Kill Switch state from the backend on load", async () => {
+    const api = {
+      ...fakeApi(),
+      killSwitchStatus: vi.fn(async () => ({ engaged: true, global_engaged: true, thread_engaged: false })),
+    } as unknown as Api;
+    render(<Console api={api} onSignOut={() => undefined} />);
+    expect(await screen.findByRole("button", { name: "Disengage Kill Switch" })).toBeInTheDocument();
   });
 
   it("renders Track A tabs dynamically in place of placeholder", async () => {
@@ -148,5 +182,41 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByLabelText("Signed in user")).toHaveTextContent("op.2");
     expect(await screen.findByRole("button", { name: "Review & Approve Plan" })).toBeInTheDocument();
+  });
+
+  it("switches to Live terminal and starts background resume on approval, showing live banner when running", async () => {
+    const op2Token = makeJwt({ sub: "op.2", tenant_id: "tenant-northwind", roles: ["operator"], clearance: 3 });
+    const awaitingIssue = issue({ issue_id: "INC-2060", state: "AWAITING_APPROVAL" });
+    const pendingApprovals = {
+      issue_id: "INC-2060",
+      plan_hash: "b".repeat(64),
+      request: {
+        request_id: "REQ-12345678",
+        plan_hash: "b".repeat(64),
+        step_numbers: [1],
+        risk_level: 3,
+        requester_id: "op.1",
+        required_clearance: "INTERNAL",
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      record: { request_id: "REQ-12345678", status: "PENDING", approver_ids: [], rejection_reason: null, decided_at: null },
+      is_authorized: false,
+    };
+    const api = {
+      ...fakeApi([awaitingIssue]),
+      getApprovals: vi.fn(async () => pendingApprovals),
+      token: op2Token,
+    } as unknown as Api;
+
+    render(<Console api={api} onSignOut={() => undefined} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Review & Approve Plan" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+
+    expect(await screen.findByRole("tab", { name: "Live terminal" })).toHaveAttribute("aria-selected", "true");
+    expect(api.resumeRun).toHaveBeenCalledWith("INC-2060", true);
+
+    render(<Console api={fakeApi([issue({ issue_id: "INC-2061", state: "EXECUTING" })])} onSignOut={() => undefined} />);
+    expect(await screen.findByRole("status", { name: "Live execution status" })).toHaveTextContent("Execution Running");
   });
 });

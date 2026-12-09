@@ -75,6 +75,7 @@ def test_every_new_route_requires_auth_and_enforces_clearance(api_env):
         ("post", "/api/v1/runs/INC-2041/cancel", None),
         ("post", "/api/v1/runs/INC-2041/request-human", None),
         ("post", "/api/v1/runs/INC-2041/reset", None),
+        ("get", "/api/v1/kill-switch/status", None),
         ("post", "/api/v1/kill-switch/engage", {}),
         ("post", "/api/v1/kill-switch/disengage", {}),
         ("get", "/api/v1/autonomy/scorecards", None),
@@ -144,6 +145,33 @@ def test_start_approve_resume_report_and_tenant_isolation(api_env):
     assert rep_json["evidence_complete"] is True
 
 
+def test_background_resume_returns_immediately_and_completes(api_env):
+    import time
+
+    client, rt, _, _ = api_env
+    op1 = _auth("op.1", ["operator"], clearance=3)
+    op2 = _auth("op.2", ["operator"], clearance=3)
+    client.post(
+        "/api/v1/runs/INC-2090/start",
+        json={"raw_text": "Print spooler service stuck on PRN-SRV-01"},
+        headers=op1,
+    )
+    plan_hash = client.get("/api/v1/plans/INC-2090", headers=op1).json()["plan_hash"]
+    client.post("/api/v1/plans/INC-2090/approve", json={"plan_hash": plan_hash}, headers=op2)
+
+    bg = client.post("/api/v1/runs/INC-2090/resume?background=true", headers=op2)
+    assert bg.status_code == 200
+    assert bg.json()["workflow_state"] == "EXECUTING"
+
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        rep = client.get("/api/v1/reports/INC-2090", headers=op1)
+        if rep.status_code == 200 and rep.json().get("final_status") == "SUCCESS":
+            break
+        time.sleep(0.05)
+    assert client.get("/api/v1/reports/INC-2090", headers=op1).json()["final_status"] == "SUCCESS"
+
+
 def test_mode_switch_kill_switch_and_controls(api_env):
     client, rt, _, _ = api_env
     op = _auth("op.1", ["operator"], clearance=3)
@@ -174,7 +202,9 @@ def test_mode_switch_kill_switch_and_controls(api_env):
     assert client.post("/api/v1/runs/INC-2051/reset", headers=op).json()["state"] == "RESET"
 
     # Global kill switch halts next run immediately
+    assert client.get("/api/v1/kill-switch/status", headers=op).json()["engaged"] is False
     assert client.post("/api/v1/kill-switch/engage", json={"reason": "Drill"}, headers=lead).json()["engaged"] is True
+    assert client.get("/api/v1/kill-switch/status", headers=op).json()["engaged"] is True
     killed = client.post(
         "/api/v1/runs/INC-2052/start",
         json={"raw_text": "Print spooler stuck on PRN-SRV-01"},
@@ -182,6 +212,7 @@ def test_mode_switch_kill_switch_and_controls(api_env):
     )
     assert killed.json()["workflow_state"] == "STOPPED_KILL_SWITCH"
     assert client.post("/api/v1/kill-switch/disengage", json={}, headers=lead).json()["engaged"] is False
+    assert client.get("/api/v1/kill-switch/status", headers=op).json()["engaged"] is False
 
 
 def test_autonomy_scorecard_and_dual_l4_promotion(api_env):

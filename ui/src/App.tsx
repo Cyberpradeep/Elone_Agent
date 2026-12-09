@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi, type Api } from "./api/client";
 import type { EvidenceRecord } from "./api/types";
 import { AgentMonitor } from "./components/AgentMonitor";
@@ -76,7 +76,10 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<TabId>("terminal");
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [livePopupIssueId, setLivePopupIssueId] = useState<string | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(readTheme);
+  const prevFinalStatusRef = useRef<Map<string, string | null>>(new Map());
+  const activeRunsRef = useRef<Set<string>>(new Set());
 
   const [evdId, setEvdId] = useState<string | null>(null);
   const [evdRecord, setEvdRecord] = useState<EvidenceRecord | null>(null);
@@ -147,27 +150,84 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
   );
   const report = usePolling(tab === "report" && issueId && api.getReport ? () => api.getReport(issueId) : null, 4000, `rep-${issueId}-${tab}`);
   const scorecards = usePolling(tab === "autonomy" && api.scorecards ? () => api.scorecards() : null, 4000, `auto-${tab}`);
+  const killSwitch = usePolling(api.killSwitchStatus ? () => api.killSwitchStatus() : null, 3000, "kill-switch");
   const stream = useEventStream(issueId ? api.streamUrl(issueId) : null, api.token);
+
+  const lastStreamCountRef = useRef(0);
+
+  const markActiveRun = useCallback((id: string) => {
+    if (!id) return;
+    prevFinalStatusRef.current.delete(id);
+    activeRunsRef.current.add(id);
+    setDismissed((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const list = issues.data;
+    if (!list) return;
+    const prevMap = prevFinalStatusRef.current;
+    for (const item of list) {
+      const hadPrev = prevMap.has(item.issue_id);
+      const prevFinal = prevMap.get(item.issue_id) ?? null;
+      const currFinal = item.final_status ?? null;
+      if (currFinal !== null) {
+        const becameFinishedLive = hadPrev && prevFinal === null;
+        const finishedSessionRun = !hadPrev && activeRunsRef.current.has(item.issue_id);
+        if ((becameFinishedLive || finishedSessionRun) && !dismissed.has(item.issue_id)) {
+          activeRunsRef.current.delete(item.issue_id);
+          setLivePopupIssueId(item.issue_id);
+        }
+      }
+      prevMap.set(item.issue_id, currFinal);
+    }
+  }, [issues.data, dismissed]);
+
+  useEffect(() => {
+    const count = stream.items.length;
+    if (count === 0) {
+      lastStreamCountRef.current = 0;
+      return;
+    }
+    if (count > lastStreamCountRef.current) {
+      lastStreamCountRef.current = count;
+      issues.refresh();
+      monitor.refresh();
+      if (tab === "audit") audit.refresh();
+      if (tab === "plan") approvals.refresh();
+    }
+  }, [stream.items.length, tab, issues.refresh, monitor.refresh, audit.refresh, approvals.refresh]);
 
   const verify = useCallback(() => api.verifyChain(issueId as string), [api, issueId]);
   const approve = useCallback(async (h: string, c?: string) => {
     const res = await api.approvePlan(issueId!, h, c);
     if (res.is_authorized && api.resumeRun) {
+      markActiveRun(issueId!);
+      setTab("terminal");
       try {
-        await api.resumeRun(issueId!);
+        await api.resumeRun(issueId!, true);
       } catch (err) {
         console.warn("Resume after approval deferred", err);
       }
     }
     approvals.refresh();
     issues.refresh();
-  }, [api, issueId, approvals, issues]);
+    monitor.refresh();
+  }, [api, issueId, approvals, issues, monitor, markActiveRun]);
   const reject = useCallback(async (h: string, r: string) => { await api.rejectPlan(issueId!, h, r); approvals.refresh(); issues.refresh(); }, [api, issueId, approvals, issues]);
   const promote = useCallback(async (s: string, e: string) => { const res = await api.promoteAutonomy(s, e); scorecards.refresh(); return res; }, [api, scorecards]);
-  const showPopup = useMemo(
-    () => Boolean(issue?.final_status && !dismissed.has(issue.issue_id)),
-    [issue, dismissed],
-  );
+  const refreshControls = useCallback(() => {
+    issues.refresh();
+    killSwitch.refresh();
+  }, [issues, killSwitch]);
+  const popupIssue = useMemo(() => {
+    if (!livePopupIssueId || dismissed.has(livePopupIssueId)) return null;
+    return issues.data?.find((i) => i.issue_id === livePopupIssueId && Boolean(i.final_status)) ?? null;
+  }, [issues.data, livePopupIssueId, dismissed]);
 
   return (
     <div className="console">
@@ -217,8 +277,10 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           issueTitle={issue?.title ?? null}
           issueState={issue?.state ?? null}
           currentMode={issue?.mode ?? null}
+          killSwitchEngaged={killSwitch.data?.engaged}
           onSelectIssue={setSelected}
-          onRefresh={issues.refresh}
+          onTrackRun={markActiveRun}
+          onRefresh={refreshControls}
         >
           {issue && (
             <div className="issue-header-bar">
@@ -238,6 +300,25 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           )}
 
           <StateStrip state={issue?.state ?? null} />
+
+          {issue && ["TRIAGED", "PLANNED", "POLICY_EVALUATED", "EXECUTING", "VERIFYING"].includes(issue.state) && (
+            <div className="live-run-banner" role="status" aria-label="Live execution status">
+              <span>
+                <span className="live-dot" aria-hidden="true" />{" "}
+                <strong>Execution Running:</strong> <span className="mono">{issue.issue_id}</span> is in{" "}
+                <code className="mono">{issue.state}</code>
+                {issue.steps_total > 0 ? ` (${issue.steps_done}/${issue.steps_total} steps)` : ""}
+                {stream.items.length > 0
+                  ? ` · ${stream.items[stream.items.length - 1].event.message}`
+                  : " — streaming live steps & retries…"}
+              </span>
+              {tab !== "terminal" && (
+                <button type="button" className="ghost" onClick={() => setTab("terminal")}>
+                  Open Live Terminal
+                </button>
+              )}
+            </div>
+          )}
 
           {issue?.state === "AWAITING_APPROVAL" && tab !== "plan" && (
             !approvals.data ? (
@@ -340,11 +421,17 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
 
       <AgentMonitor data={monitor.data} error={monitor.error} />
 
-      {showPopup && issue && (
+      {popupIssue && (
         <ResultPopup
-          issue={issue}
-          onClose={() => setDismissed((prev) => new Set(prev).add(issue.issue_id))}
-          onInspectReport={() => setTab("report")}
+          issue={popupIssue}
+          onClose={() => {
+            setDismissed((prev) => new Set(prev).add(popupIssue.issue_id));
+            setLivePopupIssueId((cur) => (cur === popupIssue.issue_id ? null : cur));
+          }}
+          onInspectReport={() => {
+            setSelected(popupIssue.issue_id);
+            setTab("report");
+          }}
         />
       )}
 

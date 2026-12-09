@@ -1,8 +1,10 @@
 """Authenticated Run Controls & Kill Switch Endpoints (Module A10, PR-18)."""
 
+import logging
 import threading
 from typing import Any, Dict, Optional, Set, Tuple
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.auth import AuthenticatedUser, get_current_user, verify_tenant_access
@@ -25,6 +27,8 @@ KILL_ROLES: Set[str] = {"lead_operator", "security_reviewer", "security_architec
 _LOCK = threading.Lock()
 _RUNTIME: Optional[EngineRuntime] = None
 _RUN_RESULTS: Dict[Tuple[str, str], EngineRunResult] = {}
+_ACTIVE_RESUMES: Set[Tuple[str, str]] = set()
+_logger = logging.getLogger("api.controls")
 
 
 def configure_engine_runtime(runtime: Optional[EngineRuntime]) -> None:
@@ -33,6 +37,7 @@ def configure_engine_runtime(runtime: Optional[EngineRuntime]) -> None:
     with _LOCK:
         _RUNTIME = runtime
         _RUN_RESULTS.clear()
+        _ACTIVE_RESUMES.clear()
 
 
 def get_engine_runtime() -> EngineRuntime:
@@ -113,7 +118,8 @@ async def start_run(body: StartRunBody, issue_id: str = ISSUE_PATH, user: Authen
     if existing and existing != user.tenant_id:
         verify_tenant_access(user, existing)
     try:
-        res = rt.start_run(
+        res = await run_in_threadpool(
+            rt.start_run,
             issue_id=issue_id, tenant_id=user.tenant_id, raw_text=body.raw_text, priority=body.priority,
             source=body.source, customer_email=body.customer_email, requested_mode=body.requested_mode,
             requester_id=user.user_id, requester_clearance=user.clearance,
@@ -153,7 +159,12 @@ async def pause_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depend
 
 
 @router.post("/runs/{issue_id}/resume")
-async def resume_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depends(get_current_user), rt: EngineRuntime = Depends(get_engine_runtime)) -> Dict[str, Any]:
+async def resume_run(
+    issue_id: str = ISSUE_PATH,
+    background: bool = Query(default=False),
+    user: AuthenticatedUser = Depends(get_current_user),
+    rt: EngineRuntime = Depends(get_engine_runtime),
+) -> Dict[str, Any]:
     _ensure_owner(rt, user, issue_id)
     ctx = rt._runs.get((user.tenant_id, issue_id))
     if ctx is None:
@@ -164,9 +175,31 @@ async def resume_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depen
         rec = rt.approval_manager.get_record(req_id) or GLOBAL_APPROVAL_MANAGER.get_record(req_id)
         if not rec or rec.status != ApprovalStatusEnum.APPROVED:
             raise HTTPException(status_code=409, detail="APPROVAL_REQUIRED_BEFORE_RESUME")
-    res = rt.resume_paused(issue_id, user.tenant_id)
+    key = (user.tenant_id, issue_id)
+    if background:
+        with _LOCK:
+            if key in _ACTIVE_RESUMES:
+                return {"issue_id": issue_id, "workflow_state": EngineStateEnum.EXECUTING.value, "started": False}
+            _ACTIVE_RESUMES.add(key)
+        rt.issues.update(user.tenant_id, issue_id, state=EngineStateEnum.EXECUTING.value)
+
+        def _run_bg() -> None:
+            try:
+                res = rt.resume_paused(issue_id, user.tenant_id)
+                with _LOCK:
+                    _RUN_RESULTS[key] = res
+            except Exception:
+                _logger.exception("Background resume failed for %s", issue_id)
+            finally:
+                with _LOCK:
+                    _ACTIVE_RESUMES.discard(key)
+
+        threading.Thread(target=_run_bg, name=f"resume-{issue_id}", daemon=True).start()
+        return {"issue_id": issue_id, "workflow_state": EngineStateEnum.EXECUTING.value, "started": True}
+
+    res = await run_in_threadpool(rt.resume_paused, issue_id, user.tenant_id)
     with _LOCK:
-        _RUN_RESULTS[(user.tenant_id, issue_id)] = res
+        _RUN_RESULTS[key] = res
     return _serialize_result(res)
 
 
@@ -206,6 +239,29 @@ async def reset_run(issue_id: str = ISSUE_PATH, user: AuthenticatedUser = Depend
             invalidate_requests_for_plan(GLOBAL_APPROVAL_MANAGER, old_hash, reason="Issue reset by operator")
     rt.issues.update(user.tenant_id, issue_id, state=EngineStateEnum.RECEIVED.value, steps_done=0)
     return {"issue_id": issue_id, "state": "RESET"}
+
+
+@router.get("/kill-switch/status")
+async def get_kill_switch_status(
+    issue_id: Optional[str] = Query(default=None, pattern=r"^INC-\d{4,8}$"),
+    user: AuthenticatedUser = Depends(get_current_user),
+    rt: EngineRuntime = Depends(get_engine_runtime),
+) -> Dict[str, Any]:
+    """Return synchronized global (and optional per-issue) kill-switch state."""
+    global_engaged = rt.kill_switch.is_global_engaged()
+    thread_engaged = bool(
+        issue_id
+        and (
+            rt.kill_switch.is_thread_stopped(issue_id)
+            or rt.kill_switch.is_thread_stopped(f"{user.tenant_id}:{issue_id}")
+        )
+    )
+    return {
+        "engaged": global_engaged or thread_engaged,
+        "global_engaged": global_engaged,
+        "thread_engaged": thread_engaged,
+        "issue_id": issue_id,
+    }
 
 
 @router.post("/kill-switch/engage")

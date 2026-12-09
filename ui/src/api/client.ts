@@ -63,10 +63,19 @@ export function createApi(token: string, fetchImpl: typeof fetch = fetch.bind(gl
       request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/start`, { raw_text: rawText, requested_mode: requestedMode }),
     switchMode: (issueId: string, mode: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/mode`, { mode }),
     pauseRun: (issueId: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/pause`),
-    resumeRun: (issueId: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/resume`),
+    resumeRun: (issueId: string, background = false) =>
+      request<Record<string, unknown>>(
+        "POST",
+        background ? `/runs/${id(issueId)}/resume?background=true` : `/runs/${id(issueId)}/resume`,
+      ),
     cancelRun: (issueId: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/cancel`),
     requestHuman: (issueId: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/request-human`),
     resetRun: (issueId: string) => request<Record<string, unknown>>("POST", `/runs/${id(issueId)}/reset`),
+    killSwitchStatus: (issueId?: string) =>
+      request<{ engaged: boolean; global_engaged?: boolean; thread_engaged?: boolean }>(
+        "GET",
+        issueId ? `/kill-switch/status?issue_id=${id(issueId)}` : "/kill-switch/status",
+      ),
     engageKillSwitch: (issueId?: string) => request<{ engaged: boolean }>("POST", "/kill-switch/engage", issueId ? { issue_id: issueId } : {}),
     disengageKillSwitch: (issueId?: string) => request<{ engaged: boolean }>("POST", "/kill-switch/disengage", issueId ? { issue_id: issueId } : {}),
     scorecards: () => request<ScorecardsData>("GET", "/autonomy/scorecards"),

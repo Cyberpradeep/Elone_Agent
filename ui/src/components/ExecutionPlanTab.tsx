@@ -83,6 +83,7 @@ function buildStepMap(events?: StreamItem[], auditEvents?: AuditEventRow[] | nul
     const cur = ensure(event.step_number);
     if (event.event_type === "STEP_STARTED") {
       cur.status = "RUNNING";
+      cur.attempts = Math.max(cur.attempts, 1);
     } else if (event.event_type === "STEP_FINISHED") {
       cur.status = event.status === "SUCCEEDED" ? "SUCCEEDED" : event.status === "FAILED" ? "FAILED" : event.status === "BLOCKED" ? "BLOCKED" : "WARNING";
       if (event.duration_ms !== null) cur.durationMs = event.duration_ms;
@@ -90,8 +91,16 @@ function buildStepMap(events?: StreamItem[], auditEvents?: AuditEventRow[] | nul
       cur.detail = event.message;
     } else if (event.event_type === "TOOL_INVOKED" && event.agent === "output_validator") {
       cur.validationNote = event.message;
-    } else if (event.event_type === "TOOL_INVOKED" && event.duration_ms !== null) {
-      cur.durationMs = (cur.durationMs ?? 0) + event.duration_ms;
+    } else if (event.event_type === "TOOL_INVOKED") {
+      const m = event.message.match(/attempt\s+(\d+)/i);
+      if (m) {
+        const att = Number(m[1]);
+        cur.status = "RUNNING";
+        cur.attempts = Math.max(cur.attempts, att);
+        cur.retries = Math.max(cur.retries, Math.max(0, att - 1));
+        cur.detail = event.message;
+      }
+      if (event.duration_ms !== null) cur.durationMs = (cur.durationMs ?? 0) + event.duration_ms;
       if (event.retry !== null) cur.retries = Math.max(cur.retries, event.retry);
     } else if (event.event_type === "STEP_VERIFIED") {
       cur.verification = event.status;

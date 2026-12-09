@@ -7,7 +7,9 @@ interface Props {
   issueTitle?: string | null;
   issueState?: string | null;
   currentMode: string | null;
+  killSwitchEngaged?: boolean;
   onSelectIssue?: (issueId: string) => void;
+  onTrackRun?: (issueId: string) => void;
   onRefresh: () => void;
   children?: ReactNode;
 }
@@ -24,12 +26,14 @@ export function RunControls({
   issueTitle,
   issueState,
   currentMode,
+  killSwitchEngaged,
   onSelectIssue,
+  onTrackRun,
   onRefresh,
   children,
 }: Props) {
   const [mode, setMode] = useState(currentMode ?? "SUPERVISED");
-  const [killOn, setKillOn] = useState(false);
+  const [killOn, setKillOn] = useState(Boolean(killSwitchEngaged));
   const [newId, setNewId] = useState("INC-2060");
   const [newText, setNewText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +41,10 @@ export function RunControls({
   useEffect(() => {
     if (currentMode) setMode(currentMode);
   }, [currentMode, issueId]);
+
+  useEffect(() => {
+    if (killSwitchEngaged !== undefined) setKillOn(killSwitchEngaged);
+  }, [killSwitchEngaged]);
 
   async function run(fn: () => Promise<unknown>) {
     setError(null);
@@ -50,6 +58,17 @@ export function RunControls({
 
   const startPrimary = !issueState || issueState === "RECEIVED" || issueState.startsWith("STOPPED") || issueState === "NEEDS_HUMAN";
   const resumePrimary = issueState === "PAUSED";
+  const st = issueState ?? null;
+  const isTerminal =
+    st === "COMPLETED" || st === "NEEDS_HUMAN" || Boolean(st && st.startsWith("STOPPED_"));
+  const isRunningStage =
+    st === "TRIAGED" || st === "PLANNED" || st === "POLICY_EVALUATED" || st === "EXECUTING" || st === "VERIFYING";
+  const canStart = Boolean(issueId) && (!st || st === "RECEIVED" || st === "NEEDS_HUMAN" || st.startsWith("STOPPED_"));
+  const canPause = Boolean(issueId) && (!st || isRunningStage || st === "AWAITING_APPROVAL");
+  const canResume = Boolean(issueId) && (!st || st === "PAUSED" || st === "AWAITING_APPROVAL");
+  const canCancel = Boolean(issueId) && (!st || !isTerminal);
+  const canRequestHuman = Boolean(issueId) && (!st || !isTerminal);
+  const canReset = Boolean(issueId) && (!st || st !== "RECEIVED");
 
   return (
     <div className="controls-shell" role="region" aria-label="Execution controls">
@@ -106,6 +125,7 @@ export function RunControls({
               const targetId = /^INC-\d{4,8}$/.test(newId.trim()) ? newId.trim() : "INC-2060";
               const text = newText.trim();
               void run(async () => {
+                onTrackRun?.(targetId);
                 await api.startRun(targetId, text, mode);
                 onSelectIssue?.(targetId);
                 setNewText("");
@@ -125,23 +145,63 @@ export function RunControls({
         <button
           type="button"
           className={startPrimary ? "primary" : "ghost"}
-          disabled={!issueId}
-          onClick={() => run(() => api.startRun(issueId!, issueTitle || `Remediate ${issueId}`, mode))}
+          disabled={!canStart}
+          title={canStart ? "Start execution" : `Unavailable in ${st} state`}
+          onClick={() => run(async () => {
+            onTrackRun?.(issueId!);
+            await api.startRun(issueId!, issueTitle || `Remediate ${issueId}`, mode);
+          })}
         >
           Start
         </button>
-        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.pauseRun(issueId!))}>Pause</button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={!canPause}
+          title={canPause ? "Pause active execution" : "Only active or awaiting runs can pause"}
+          onClick={() => run(() => api.pauseRun(issueId!))}
+        >
+          Pause
+        </button>
         <button
           type="button"
           className={resumePrimary ? "primary" : "ghost"}
-          disabled={!issueId}
-          onClick={() => run(() => api.resumeRun(issueId!))}
+          disabled={!canResume}
+          title={canResume ? "Resume paused execution" : "Only PAUSED or approved runs can resume"}
+          onClick={() => run(async () => {
+            onTrackRun?.(issueId!);
+            await api.resumeRun(issueId!);
+          })}
         >
           Resume
         </button>
-        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.cancelRun(issueId!))}>Cancel</button>
-        <button type="button" className="ghost" disabled={!issueId} onClick={() => run(() => api.requestHuman(issueId!))}>Request Human</button>
-        <button type="button" className="ghost dock-reset" disabled={!issueId} onClick={() => run(() => api.resetRun(issueId!))}>Reset</button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={!canCancel}
+          title={canCancel ? "Cancel run" : "Issue is already in a terminal state"}
+          onClick={() => run(() => api.cancelRun(issueId!))}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={!canRequestHuman}
+          title={canRequestHuman ? "Hand off to human operator" : "Issue is already in a terminal state"}
+          onClick={() => run(() => api.requestHuman(issueId!))}
+        >
+          Request Human
+        </button>
+        <button
+          type="button"
+          className="ghost dock-reset"
+          disabled={!canReset}
+          title={canReset ? "Reset issue to RECEIVED" : "Already in RECEIVED state"}
+          onClick={() => run(() => api.resetRun(issueId!))}
+        >
+          Reset
+        </button>
       </div>
     </div>
   );

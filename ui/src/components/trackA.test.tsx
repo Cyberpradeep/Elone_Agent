@@ -190,4 +190,77 @@ describe("Track A components", () => {
     expect(api.resetRun).toHaveBeenCalledWith("INC-2041");
     expect(screen.getByRole("button", { name: "Disengage Kill Switch" })).toBeInTheDocument();
   });
+
+  it("disables invalid RunControls dock buttons based on issue state", () => {
+    const noop = vi.fn(async () => ({}));
+    const api = {
+      startRun: noop,
+      switchMode: noop,
+      pauseRun: noop,
+      resumeRun: noop,
+      cancelRun: noop,
+      requestHuman: noop,
+      resetRun: noop,
+      engageKillSwitch: vi.fn(async () => ({ engaged: true })),
+      disengageKillSwitch: vi.fn(async () => ({ engaged: false })),
+    } as unknown as Api;
+
+    const { rerender } = render(
+      <RunControls api={api} issueId="INC-2041" issueState="RECEIVED" currentMode="SUPERVISED" onRefresh={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reset" })).toBeDisabled();
+
+    rerender(<RunControls api={api} issueId="INC-2041" issueState="PAUSED" currentMode="SUPERVISED" onRefresh={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+
+    rerender(
+      <RunControls api={api} issueId="INC-2041" issueState="COMPLETED" currentMode="SUPERVISED" onRefresh={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Request Human" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Reset" })).toBeEnabled();
+  });
+
+  it("shows live attempt and retry progress in ExecutionPlanTab from stream events", () => {
+    const streamItems = [
+      {
+        seq: 1,
+        event: {
+          event_id: "EVT-1",
+          tenant_id: "tenant-northwind",
+          issue_id: "INC-2043",
+          agent: "a5_executor",
+          event_type: "TOOL_INVOKED",
+          status: "WARNING" as const,
+          message: "Calling winrm_jea.restart_service (attempt 2, prev=COMMAND_EXECUTION_FAILED, backoff=1050 ms)",
+          step_number: 2,
+          duration_ms: null,
+          retry: 1,
+          evidence_id: null,
+          timestamp: "2026-12-09T09:00:00Z",
+        },
+      },
+    ];
+    render(
+      <ExecutionPlanTab
+        plan={SAMPLE_PLAN}
+        approvals={null}
+        events={streamItems}
+        error={null}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/2 att · 1 retry/i)).toBeInTheDocument();
+    expect(screen.getByText(/Calling winrm_jea\.restart_service \(attempt 2/i)).toBeInTheDocument();
+  });
 });
