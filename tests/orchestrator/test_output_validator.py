@@ -12,6 +12,7 @@ from hub_client.mock_hub import MockHubService
 from orchestrator.output_validator import (
     SafeStepOutputValidator,
     StepDecisionEnum,
+    build_live_output_validator,
 )
 from orchestrator.runtime import EngineRuntime
 from orchestrator.state_graph import ExecutionModeEnum
@@ -222,3 +223,80 @@ steps:
     audit_types = [(e.actor, e.payload.get("phase"), e.payload.get("decision")) for e in rt.audit_store.events(TENANT, "INC-3101") if e.actor == "output_validator"]
     assert ("output_validator", "output_validation", "CONTINUE") in audit_types
     assert ("output_validator", "output_validation", "STOP_RESOLVED") in audit_types
+
+
+def test_validator_llm_markdown_fence_fallback_and_branches(monkeypatch):
+    s1 = _step(1, "Check tasklist", "tasklist /FI \"IMAGENAME eq Code.exe\"")
+    active = SafeStepOutputValidator().validate_step(
+        step=s1,
+        result=_res(s1, output={"command": "tasklist /FI \"IMAGENAME eq Code.exe\"", "exit_code": 0, "stdout": "Code.exe   4120 Console", "stderr": ""}),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert active.extracted_variables["process_running"] is True
+
+    s2 = _step(2, "Check IFEO", "reg query \"HKLM\\...\\Code.exe\" /v Debugger")
+    blocked = SafeStepOutputValidator().validate_step(
+        step=s2,
+        result=_res(s2, output={"command": "reg query", "exit_code": 0, "stdout": "Debugger REG_SZ calc.exe", "stderr": ""}),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert blocked.extracted_variables["app_blocked"] is True
+    assert blocked.decision == StepDecisionEnum.CONTINUE
+
+    llm_ok = SafeStepOutputValidator(
+        provider=lambda _: "```json\n{\"step_ok\":true,\"decision\":\"STOP_RESOLVED\",\"extracted_variables\":{\"app_blocked\":false},\"reasoning\":\"Clean\"}\n```"
+    )
+    fenced = llm_ok.validate_step(
+        step=s2,
+        result=_res(s2, output={"command": "reg query", "exit_code": 1, "stdout": "", "stderr": ""}),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert fenced.source == "llm" and fenced.decision == StepDecisionEnum.STOP_RESOLVED
+
+    llm_bad = SafeStepOutputValidator(provider=lambda _: "not json")
+    fallback = llm_bad.validate_step(
+        step=s2,
+        result=_res(s2, output={"command": "reg query", "exit_code": 1, "stdout": "", "stderr": ""}),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert fallback.source == "deterministic_fallback"
+
+    transport_halted = llm_ok.validate_step(
+        step=s2,
+        result=_res(s2, status=StepStatusEnum.FAILED, error_code="SHELL_TRANSPORT_ERROR", message="Down"),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert transport_halted.source == "deterministic" and transport_halted.step_ok is False
+
+    for k in ("GROQ_API_KEY", "GROQ_API_KEY_2", "GROQ_API_KEY_FALLBACK", "ZAI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    assert build_live_output_validator().provider is None
+
+    monkeypatch.setenv("GROQ_API_KEY", "dummy-key")
+    class _FakeResp:
+        content = '{"step_ok":true,"decision":"CONTINUE","extracted_variables":{"ok":true},"reasoning":"Verified"}'
+        usage_metadata = {"input_tokens": 25, "output_tokens": 12}
+        response_metadata = {"model_name": "llama-3.3-70b"}
+    class _FakeLLM:
+        def invoke(self, prompt):
+            return _FakeResp()
+    monkeypatch.setattr("shared.llm_config.get_llm", lambda *a, **kw: _FakeLLM())
+    live_val = build_live_output_validator()
+    res_live = live_val.validate_step(
+        step=s2,
+        result=_res(s2, output={"command": "reg query", "exit_code": 0, "stdout": "Debugger", "stderr": ""}),
+        remaining_steps=[],
+        entities={},
+        variables={},
+    )
+    assert res_live.source == "llm" and res_live.tokens_in == 25 and res_live.tokens_out == 12 and res_live.model_name == "llama-3.3-70b"

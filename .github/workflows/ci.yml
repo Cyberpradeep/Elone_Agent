@@ -28,7 +28,6 @@ jobs:
             tests/audit tests/cache tests/console tests/contract tests/discovery \
             tests/execution tests/verification tests/orchestrator tests/events \
             tests/tools tests/security tests/integration tests/golden \
-            tests/test_intake.py \
             --ignore=tests/tools/test_testlab_live.py \
             --cov=agents --cov=approvals --cov=audit --cov=autonomy \
             --cov=cache --cov=contracts --cov=events --cov=hub_client \

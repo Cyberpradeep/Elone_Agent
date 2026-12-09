@@ -120,3 +120,33 @@ def test_enriched_lifecycle_events_and_retry_mapping():
     assert mapped_skip.status == S.SUCCEEDED
     assert "execute_if" in mapped_skip.message
     assert mapped_skip.duration_ms == 0
+
+    raw_recv = to_engine_event(_audit(T.ISSUE_RECEIVED, {"source": "SERVICENOW", "priority": "P2", "raw_text_preview": "Printer offline"}))
+    assert "SERVICENOW" in raw_recv.message and "Printer offline" in raw_recv.message
+
+    plan_evt = to_engine_event(_audit(T.PLAN_GENERATED, {"sop_id": "SOP-WIN-014", "version": "1.0.0", "steps_total": 3, "duration_ms": 12}, actor="a2_planner"))
+    assert "3 steps" in plan_evt.message and plan_evt.duration_ms == 12
+
+    pol_evt = to_engine_event(_audit(T.POLICY_EVALUATED, {"environment": "PROD", "overall_risk": 4, "effective_mode": "SUPERVISED", "requires_human_approval": True, "required_approver_count": 2, "duration_ms": 5}, actor="a4_policy"))
+    assert "L4" in pol_evt.message and "2 approver(s)" in pol_evt.message and pol_evt.duration_ms == 5
+
+    req_evt = to_engine_event(_audit(T.APPROVAL_REQUESTED, {"request_id": "REQ-1", "risk_level": 4, "required_approvers": 2}))
+    grant_evt = to_engine_event(_audit(T.APPROVAL_GRANTED, {"roles": ["lead_operator"]}, actor="lead.1"))
+    rej_evt = to_engine_event(_audit(T.APPROVAL_REJECTED, {"reason": "Freeze"}, actor="sec.1"))
+    assert "REQ-1" in req_evt.message and "lead_operator" in grant_evt.message and "Freeze" in rej_evt.message
+
+    disc_evt = to_engine_event(_audit(T.TOOL_INVOKED, {"phase": "discovery", "target_environment": "TEST", "steps_ready": 2, "steps_total": 2, "hosts": ["prn-srv-01"], "blocked_reasons": ["LOCKED"], "duration_ms": 4}, actor="a3_discovery"))
+    lock_evt = to_engine_event(_audit(T.TOOL_INVOKED, {"phase": "locks", "locks": [{"resource": "host/prn-srv-01"}], "duration_ms": 2}, actor="a3_discovery"))
+    val_evt = to_engine_event(_audit(T.TOOL_INVOKED, {"step_number": 1, "phase": "output_validation", "step_ok": True, "decision": "STOP_RESOLVED", "extracted_variables": {"app_blocked": False}, "source": "llm", "reasoning": "Key absent", "duration_ms": 18}, actor="output_validator"))
+    misc_evt = to_engine_event(_audit(T.TOOL_INVOKED, {"phase": "custom_probe", "tool": "t", "operation": "op"}))
+    assert "LOCKED" in disc_evt.message and "1" in lock_evt.message
+    assert "STOP_RESOLVED" in val_evt.message and val_evt.duration_ms == 18
+    assert "custom_probe" in misc_evt.message
+
+    fin_retried = to_engine_event(_audit(T.STEP_FINISHED, {"step_number": 1, "status": "SUCCEEDED", "attempts": 2, "duration_ms": 300}))
+    fin_msg = to_engine_event(_audit(T.STEP_FINISHED, {"step_number": 1, "status": "SUCCEEDED", "message": "Done cleanly"}))
+    ver_sum = to_engine_event(_audit(T.STEP_VERIFIED, {"step_number": 1, "verification": {"status": "PASSED", "summary": "Held steady"}}, actor="a6_verifier"))
+    done_evt = to_engine_event(_audit(T.RUN_COMPLETED, {"final_status": "SUCCESS", "steps_executed": 2, "steps_total": 2, "reasons": ["OK"], "duration_ms": 450}, actor="engine_runtime"))
+    assert fin_retried.retry == 1 and "2 attempts" in fin_retried.message
+    assert "Done cleanly" in fin_msg.message and "Held steady" in ver_sum.message
+    assert "2/2 steps" in done_evt.message and done_evt.duration_ms == 450

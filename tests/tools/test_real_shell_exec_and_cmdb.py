@@ -15,6 +15,7 @@ from orchestrator.runtime import EngineRuntime
 from shared.asset_lookup import extract_and_lookup_asset, lookup_asset_by_identifier
 from tools.adapters.mock import build_mock_registry
 from tools.adapters.real.shell_exec import RealShellExec
+from tools.adapters.shell_common import extract_shell_parsed_fields
 
 TENANT = "tenant-northwind"
 
@@ -66,7 +67,7 @@ def test_real_shell_exec_runs_real_local_command_and_blocks_injections():
         {
             "target_host": "localhost",
             "command_template": "echo REAL_SHELL_OK",
-            "shell": "cmd",
+            "shell": "cmd" if os.name == "nt" else "sh",
             "resolved_params": {},
         },
         timeout_seconds=15.0,
@@ -127,6 +128,21 @@ def test_real_shell_exec_mutating_failure_and_transport_error():
     )
     assert res2.outcome == InvocationOutcomeEnum.FAILED
     assert res2.error_code == "SHELL_TRANSPORT_ERROR"
+
+
+def test_shell_parsed_fields_and_ssh_dispatch():
+    assert extract_shell_parsed_fields("ping -n 1 host", "Reply from 10.0.0.1", 0)["host_reachable"] is True
+    assert extract_shell_parsed_fields("Get-Service Spooler", "Running Spooler", 0)["status"] == "Running"
+    assert extract_shell_parsed_fields("Get-Service Spooler", "Stopped Spooler", 0)["status"] == "Stopped"
+    assert extract_shell_parsed_fields("Restart-Service Spooler", "", 0)["service_restarted"] is True
+    assert extract_shell_parsed_fields("curl -s http://localhost", "200", 0)["http_code"] == 200
+
+    ssh_calls = []
+    sh_exec = RealShellExec(ssh_runner=lambda **kw: (ssh_calls.append(kw), {"exit_code": 0, "stdout": "ok", "stderr": ""})[1])
+    reg, _ = build_mock_registry(hang_seconds=0.1)
+    reg.register_adapter(sh_exec, granted_scopes={"shell.read", "shell.execute"})
+    res = reg.invoke("shell_exec", "run_readonly", {"target_host": "linux-1", "command_template": "uptime", "shell": "bash", "resolved_params": {}})
+    assert res.outcome == InvocationOutcomeEnum.SUCCESS and ssh_calls[0]["shell"] == "bash"
 
 
 def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():

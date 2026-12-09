@@ -82,7 +82,9 @@ def run_remote_ssh_command(
     # Local execution fast-path
     if is_local:
         try:
-            if shell == "powershell":
+            if os.name != "nt":
+                cmd_list = ["bash" if shell == "bash" else "sh", "-c", command]
+            elif shell == "powershell":
                 cmd_list = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command]
             else:
                 cmd_list = ["cmd.exe", "/c", command]

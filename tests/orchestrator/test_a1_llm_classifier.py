@@ -161,6 +161,22 @@ def test_malformed_json_and_circuit_breaker_fallback_to_deterministic():
     assert out_timeout.used_fallback is True
 
 
+def test_build_live_a1_classifier_records_tokens(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "dummy-key")
+    class _FakeA1Resp:
+        content = json.dumps({"intent": "spooler", "selected_sop_id": "SOP-WIN-014", "confidence": 0.91, "reasoning": "ok"})
+        usage_metadata = {"input_tokens": 40, "output_tokens": 15}
+        response_metadata = {"model_name": "openai/gpt-oss-120b"}
+    class _FakeA1LLM:
+        def invoke(self, prompt):
+            return _FakeA1Resp()
+    monkeypatch.setattr("shared.llm_config.get_llm", lambda *a, **kw: _FakeA1LLM())
+    from agents.a1_understanding.classifier import build_live_a1_classifier
+    live_a1 = build_live_a1_classifier()
+    out_a1 = live_a1.classify("<untrusted_ticket>spooler stuck</untrusted_ticket>", _catalog(), "tenant-northwind")
+    assert out_a1.matched_sop is not None and out_a1.tokens_in == 40 and out_a1.tokens_out == 15
+
+
 def test_runtime_wires_a1_classifier_end_to_end():
     from scripts.run_full_console import _pilot_bindings
 
