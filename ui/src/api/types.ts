@@ -152,6 +152,13 @@ export interface ExecutionPlan {
   created_at: string;
 }
 
+export interface CurrentUser {
+  user_id: string;
+  tenant_id: string;
+  roles: string[];
+  clearance: number;
+}
+
 export interface ApprovalRequest {
   request_id: string;
   plan_hash: string;

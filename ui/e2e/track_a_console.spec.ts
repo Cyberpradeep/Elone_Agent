@@ -54,28 +54,49 @@ test.describe("SOP Execution Console live E2E", () => {
 
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "SOP Execution Console" })).toBeVisible();
-    await signIn(page, op1Token);
+    await page.locator("#token").fill(op1Token);
+    await expect(page.getByRole("status")).toContainText(/Detected account:\s*op\.1/i);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("tablist", { name: "Run views" })).toBeVisible();
+    await expect(page.getByLabel("Signed in user")).toContainText("op.1");
+    await expect(page.getByLabel("Signed in user")).toContainText("operator");
+    await expect(page.getByLabel("Signed in user")).toContainText("L3");
 
     await page.getByLabel("Execution mode").selectOption("SUPERVISED");
     await page.getByLabel("New issue ID").fill("INC-2060");
     await page.getByLabel("Custom ticket description").fill("Print spooler service stopped on PRN-SRV-01");
     await page.getByRole("button", { name: "Submit Ticket" }).click();
 
-    await page.getByRole("tab", { name: "Execution plan" }).click();
+    await expect(page.getByRole("status", { name: "Approval gate banner" })).toContainText(/Waiting for Approval/i, { timeout: 15_000 });
+    await page.getByRole("button", { name: "View Execution Plan" }).click();
+
     const approvalRegion = page.getByRole("region", { name: "Approval window" });
     await expect(approvalRegion).toContainText("PENDING");
+    await expect(approvalRegion).toContainText("Requested by: op.1");
     await expect(approvalRegion).toContainText("Approvers: 0/1");
+    await expect(approvalRegion).toContainText(/Waiting for peer approval/i);
+    await expect(approvalRegion.getByRole("button", { name: "Approve" })).toHaveCount(0);
 
-    // Self-approval by op.1 must be blocked with 403
-    await approvalRegion.getByRole("button", { name: "Approve" }).click();
-    await expect(approvalRegion.getByRole("alert")).toContainText("SELF_APPROVAL_FORBIDDEN");
+    // Self-approval by op.1 must still be blocked at the API with 403
+    const apprResp = await page.request.get("/api/v1/plans/INC-2060/approvals", {
+      headers: { Authorization: `Bearer ${op1Token}` },
+    });
+    expect(apprResp.ok()).toBeTruthy();
+    const apprJson = (await apprResp.json()) as { plan_hash: string };
+    const selfApproveResp = await page.request.post("/api/v1/plans/INC-2060/approve", {
+      headers: { Authorization: `Bearer ${op1Token}` },
+      data: { plan_hash: apprJson.plan_hash },
+    });
+    expect(selfApproveResp.status()).toBe(403);
+    expect(await selfApproveResp.text()).toContain("SELF_APPROVAL_FORBIDDEN");
 
     // Switch to op.2 and approve -> auto-resumes to COMPLETED
     await page.getByRole("button", { name: "Sign out" }).click();
     await signIn(page, op2Token);
+    await expect(page.getByLabel("Signed in user")).toContainText("op.2");
 
     await page.getByRole("button", { name: /INC-2060/ }).click();
-    await page.getByRole("tab", { name: "Execution plan" }).click();
+    await page.getByRole("button", { name: "Review & Approve Plan" }).click();
     await page.getByRole("region", { name: "Approval window" }).getByRole("button", { name: "Approve" }).click();
 
     const dialog = page.getByRole("dialog");

@@ -1,10 +1,12 @@
 import { useState, type FormEvent } from "react";
+import { decodeTokenUser, roleLabel } from "../format";
 
 const JWT_SHAPE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
 export function LoginGate({ onToken }: { onToken: (token: string) => void }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const previewUser = decodeTokenUser(value);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -35,6 +37,11 @@ export function LoginGate({ onToken }: { onToken: (token: string) => void }) {
           autoComplete="off"
           spellCheck={false}
         />
+        {previewUser && (
+          <p className="login-token-preview muted" role="status">
+            Detected account: <strong className="mono">{previewUser.user_id}</strong> · {roleLabel(previewUser.roles)} · Clearance L{previewUser.clearance}
+          </p>
+        )}
         {error && (
           <p role="alert" className="error-text">
             {error}

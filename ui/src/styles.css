@@ -230,6 +230,34 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 }
 .top-pill b { color: var(--text); font-weight: 600; }
 .top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.user-pill-id { font-weight: 700; color: var(--text); }
+.user-pill-role { color: var(--text-secondary); }
+.user-pill-lvl {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--info);
+}
+.user-pill-elevated .user-pill-lvl {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
 
 .panel { background: var(--surface); overflow: auto; padding: 12px; }
 .panel-title {
@@ -714,6 +742,23 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   border-bottom: 1px solid var(--warn-border);
   color: var(--text);
   font-size: 12.5px;
+}
+.gate-banner-waiting {
+  background: var(--info-bg);
+  border-bottom-color: var(--info-border);
+}
+.notice-wait {
+  margin-top: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--info-bg);
+  border: 1px solid var(--info-border);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.login-token-preview {
+  margin: 6px 0 0;
+  font-size: 12px;
 }
 .notice-info {
   background: var(--info-bg);

@@ -1,4 +1,4 @@
-import type { AuditEventRow, ExecutionPlan, PlanApprovalsData, StreamItem } from "../api/types";
+import type { AuditEventRow, CurrentUser, ExecutionPlan, PlanApprovalsData, StreamItem } from "../api/types";
 import { shortHash } from "../format";
 import { ApprovalWindow } from "./ApprovalWindow";
 import { Badge } from "./Badge";
@@ -6,6 +6,7 @@ import { Badge } from "./Badge";
 interface Props {
   plan: ExecutionPlan | null;
   approvals: PlanApprovalsData | null;
+  currentUser?: CurrentUser | null;
   error: string | null;
   events?: StreamItem[];
   auditEvents?: AuditEventRow[] | null;
@@ -125,7 +126,7 @@ function ParameterPreview({ params }: { params: Record<string, unknown> }) {
   );
 }
 
-export function ExecutionPlanTab({ plan, approvals, error, events, auditEvents, onInspectEvidence, onApprove, onReject }: Props) {
+export function ExecutionPlanTab({ plan, approvals, currentUser, error, events, auditEvents, onInspectEvidence, onApprove, onReject }: Props) {
   const stepStates = buildStepMap(events, auditEvents);
   const hasRuntime = stepStates.size > 0;
   const doneCount = plan
@@ -155,7 +156,7 @@ export function ExecutionPlanTab({ plan, approvals, error, events, auditEvents, 
               <span className="mono muted">{pct}%</span>
             </div>
           )}
-          <ApprovalWindow data={approvals} onApprove={onApprove} onReject={onReject} />
+          <ApprovalWindow data={approvals} currentUser={currentUser} onApprove={onApprove} onReject={onReject} />
           <table className="data-table">
             <thead>
               <tr>

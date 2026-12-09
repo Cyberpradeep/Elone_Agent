@@ -81,6 +81,12 @@ describe("Console", () => {
   });
 });
 
+function makeJwt(payload: Record<string, unknown>): string {
+  const b64url = (obj: unknown) =>
+    btoa(JSON.stringify(obj)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${b64url({ alg: "HS256", typ: "JWT" })}.${b64url(payload)}.sig`;
+}
+
 describe("App", () => {
   it("asks for sign-in when there is no token, and signs out", async () => {
     sessionStorage.clear();
@@ -92,5 +98,55 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(screen.getByLabelText("Access token")).toBeInTheDocument();
     expect(sessionStorage.getItem("elone.console.token")).toBeNull();
+  });
+
+  it("shows signed-in user identity pill and requester vs approver gate banners", async () => {
+    const op1Token = makeJwt({ sub: "op.1", tenant_id: "tenant-northwind", roles: ["operator"], clearance: 3 });
+    const op2Token = makeJwt({ sub: "op.2", tenant_id: "tenant-northwind", roles: ["operator"], clearance: 3 });
+    const awaitingIssue = issue({ issue_id: "INC-2060", state: "AWAITING_APPROVAL" });
+    const pendingApprovals = {
+      issue_id: "INC-2060",
+      plan_hash: "b".repeat(64),
+      request: {
+        request_id: "REQ-12345678",
+        plan_hash: "b".repeat(64),
+        step_numbers: [1],
+        risk_level: 3,
+        requester_id: "op.1",
+        required_clearance: "INTERNAL",
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      record: { request_id: "REQ-12345678", status: "PENDING", approver_ids: [], rejection_reason: null, decided_at: null },
+      is_authorized: false,
+    };
+
+    const op1Api = {
+      ...fakeApi([awaitingIssue]),
+      getApprovals: vi.fn(async () => pendingApprovals),
+      token: op1Token,
+    } as unknown as Api;
+
+    sessionStorage.clear();
+    const { unmount } = render(<App apiFactory={(t) => (t === op1Token ? op1Api : { ...op1Api, token: t })} />);
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: op1Token } });
+    expect(screen.getByRole("status")).toHaveTextContent(/Detected account:\s*op\.1/i);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    const pill = await screen.findByLabelText("Signed in user");
+    expect(pill).toHaveTextContent("op.1");
+    expect(pill).toHaveTextContent("operator");
+    expect(pill).toHaveTextContent("L3");
+    expect(await screen.findByText(/Waiting for Approval/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "View Execution Plan" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review & Approve Plan" })).not.toBeInTheDocument();
+
+    unmount();
+    sessionStorage.clear();
+    render(<App apiFactory={() => ({ ...op1Api, token: op2Token })} />);
+    fireEvent.change(screen.getByLabelText("Access token"), { target: { value: op2Token } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByLabelText("Signed in user")).toHaveTextContent("op.2");
+    expect(await screen.findByRole("button", { name: "Review & Approve Plan" })).toBeInTheDocument();
   });
 });

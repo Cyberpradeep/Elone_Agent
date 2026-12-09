@@ -15,6 +15,7 @@ import { ResultPopup } from "./components/ResultPopup";
 import { RunControls } from "./components/RunControls";
 import { StateStrip } from "./components/StateStrip";
 import { ToolsTab } from "./components/ToolsTab";
+import { decodeTokenUser, getApprovalEligibility, roleLabel } from "./format";
 import { useEventStream, usePolling } from "./hooks";
 
 const TOKEN_KEY = "elone.console.token";
@@ -137,7 +138,13 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
     `audit-${issueId}-${tab}`,
   );
   const plan = usePolling(tab === "plan" && issueId && api.getPlan ? () => api.getPlan(issueId) : null, 3000, `plan-${issueId}-${tab}`);
-  const approvals = usePolling(tab === "plan" && issueId && api.getApprovals ? () => api.getApprovals(issueId) : null, 3000, `appr-${issueId}-${tab}`);
+  const shouldPollApprovals = Boolean(issueId && (tab === "plan" || issue?.state === "AWAITING_APPROVAL"));
+  const approvals = usePolling(shouldPollApprovals ? () => api.getApprovals(issueId!) : null, 3000, `appr-${issueId}-${shouldPollApprovals}`);
+  const currentUser = useMemo(() => decodeTokenUser(api.token), [api.token]);
+  const approvalEligibility = useMemo(
+    () => getApprovalEligibility(currentUser, approvals.data),
+    [currentUser, approvals.data],
+  );
   const report = usePolling(tab === "report" && issueId && api.getReport ? () => api.getReport(issueId) : null, 4000, `rep-${issueId}-${tab}`);
   const scorecards = usePolling(tab === "autonomy" && api.scorecards ? () => api.scorecards() : null, 4000, `auto-${tab}`);
   const stream = useEventStream(issueId ? api.streamUrl(issueId) : null, api.token);
@@ -181,6 +188,17 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           {issue && <span className="top-pill">State <b>{issue.state}</b></span>}
         </div>
         <div className="top-actions">
+          {currentUser && (
+            <div
+              className={`user-pill${currentUser.clearance >= 4 ? " user-pill-elevated" : ""}`}
+              aria-label="Signed in user"
+              title={`User: ${currentUser.user_id} | Roles: ${roleLabel(currentUser.roles)} | Clearance: L${currentUser.clearance} | Tenant: ${currentUser.tenant_id}`}
+            >
+              <span className="user-pill-id mono">{currentUser.user_id}</span>
+              <span className="user-pill-role">{roleLabel(currentUser.roles)}</span>
+              <span className="user-pill-lvl mono">L{currentUser.clearance}</span>
+            </div>
+          )}
           <button type="button" className="ghost" aria-label="Toggle theme" onClick={toggleTheme}>
             {theme === "dark" ? "Light theme" : "Dark theme"}
           </button>
@@ -222,14 +240,36 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           <StateStrip state={issue?.state ?? null} />
 
           {issue?.state === "AWAITING_APPROVAL" && tab !== "plan" && (
-            <div className="gate-banner" role="status">
-              <span>
-                <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>. Sign off the compiled plan before tools execute.
-              </span>
-              <button type="button" className="primary" onClick={() => setTab("plan")}>
-                Review &amp; Approve Plan
-              </button>
-            </div>
+            !approvals.data ? (
+              <div className="gate-banner gate-banner-waiting" role="status" aria-label="Approval gate banner">
+                <span>
+                  <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>. Checking approval eligibility…
+                </span>
+                <button type="button" className="ghost" onClick={() => setTab("plan")}>
+                  View Execution Plan
+                </button>
+              </div>
+            ) : !approvalEligibility.canApprove ? (
+              <div className="gate-banner gate-banner-waiting" role="status" aria-label="Approval gate banner">
+                <span>
+                  <strong>Waiting for Approval:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>.{" "}
+                  {approvalEligibility.message ?? `Requested by ${approvals.data.request.requester_id} — awaiting peer approval.`}
+                </span>
+                <button type="button" className="ghost" onClick={() => setTab("plan")}>
+                  View Execution Plan
+                </button>
+              </div>
+            ) : (
+              <div className="gate-banner" role="status" aria-label="Approval gate banner">
+                <span>
+                  <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>
+                  {approvals.data.request.requester_id ? ` (requested by ${approvals.data.request.requester_id})` : ""}. Review and approve the compiled plan before tools execute.
+                </span>
+                <button type="button" className="primary" onClick={() => setTab("plan")}>
+                  Review &amp; Approve Plan
+                </button>
+              </div>
+            )
           )}
 
           <div role="tablist" className="tabs" aria-label="Run views">
@@ -271,6 +311,7 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
               <ExecutionPlanTab
                 plan={plan.data}
                 approvals={approvals.data}
+                currentUser={currentUser}
                 error={plan.error}
                 events={stream.items}
                 onInspectEvidence={inspectEvidence}

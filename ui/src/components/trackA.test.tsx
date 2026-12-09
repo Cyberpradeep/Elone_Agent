@@ -56,6 +56,68 @@ describe("Track A components", () => {
     await waitFor(() => expect(onReject).toHaveBeenCalledWith(SAMPLE_HASH, "Maintenance window"));
   });
 
+  it("hides Approve/Reject for requester, L3 operator on L4 plan, and duplicate signer", async () => {
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    const onReject = vi.fn().mockResolvedValue(undefined);
+    const l3PlanApprovals: PlanApprovalsData = {
+      ...SAMPLE_APPROVALS,
+      request: { ...SAMPLE_APPROVALS.request, risk_level: 3, requester_id: "op.1" },
+      record: { request_id: "REQ-12345678", status: "PENDING", approver_ids: [], rejection_reason: null, decided_at: null },
+    };
+
+    const { rerender } = render(
+      <ExecutionPlanTab
+        plan={SAMPLE_PLAN}
+        approvals={l3PlanApprovals}
+        currentUser={{ user_id: "op.1", tenant_id: "tenant-northwind", roles: ["operator"], clearance: 3 }}
+        error={null}
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    expect(screen.getByText(/Waiting for peer approval/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+
+    rerender(
+      <ExecutionPlanTab
+        plan={SAMPLE_PLAN}
+        approvals={SAMPLE_APPROVALS}
+        currentUser={{ user_id: "op.2", tenant_id: "tenant-northwind", roles: ["operator"], clearance: 3 }}
+        error={null}
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    expect(screen.getByText(/Requires lead_operator or security_reviewer \(L4\)/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+
+    rerender(
+      <ExecutionPlanTab
+        plan={SAMPLE_PLAN}
+        approvals={SAMPLE_APPROVALS}
+        currentUser={{ user_id: "lead.1", tenant_id: "tenant-northwind", roles: ["lead_operator"], clearance: 4 }}
+        error={null}
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    expect(screen.getByText(/You already signed \(1\/2\)/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+
+    rerender(
+      <ExecutionPlanTab
+        plan={SAMPLE_PLAN}
+        approvals={SAMPLE_APPROVALS}
+        currentUser={{ user_id: "sec.1", tenant_id: "tenant-northwind", roles: ["security_reviewer"], clearance: 4 }}
+        error={null}
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith(SAMPLE_HASH, undefined));
+  });
+
   it("renders AutonomyTab scorecards and triggers two-step promotion", async () => {
     const data: ScorecardsData = {
       qualification_threshold: 10,
