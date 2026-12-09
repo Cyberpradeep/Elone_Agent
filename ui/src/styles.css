@@ -161,7 +161,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 /* Layout */
 .console {
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) 320px;
+  grid-template-columns: 268px minmax(0, 1fr) 288px;
   grid-template-rows: auto 1fr;
   grid-template-areas: "top top top" "issues centre monitor";
   height: 100vh;
@@ -173,42 +173,44 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 16px;
-  padding: 10px 20px;
+  gap: 8px 14px;
+  padding: 8px 16px;
   background: color-mix(in srgb, var(--surface) 84%, transparent);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
   z-index: 40;
+  min-width: 0;
 }
-.brand-lockup { display: flex; align-items: center; gap: 11px; }
+.brand-lockup { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .brand-logo-badge {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   background: var(--accent-gradient);
   display: grid;
   place-items: center;
   color: #fff;
   font-weight: 800;
-  font-size: 16px;
+  font-size: 15px;
   font-family: var(--heading);
   box-shadow: 0 4px 14px var(--accent-glow);
   flex-shrink: 0;
 }
-.brand-title-col { display: flex; flex-direction: column; gap: 1px; }
+.brand-title-col { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .topbar h1 {
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 700;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  white-space: nowrap;
 }
 .brand-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1px 6px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -216,10 +218,10 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   color: var(--accent-text);
   border: 1px solid var(--accent-glow);
 }
-.top-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.top-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .top-pill {
-  font-size: 11.5px;
-  padding: 3px 10px;
+  font-size: 11px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -227,11 +229,11 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   white-space: nowrap;
 }
 .top-pill b { color: var(--text); font-weight: 600; }
-.top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
-.panel { background: var(--surface); overflow: auto; padding: 14px; }
+.panel { background: var(--surface); overflow: auto; padding: 12px; }
 .panel-title {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -242,7 +244,7 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   justify-content: space-between;
 }
 .issue-list { grid-area: issues; border-right: 1px solid var(--border); background: var(--surface); }
-.centre { grid-area: centre; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: transparent; }
+.centre { grid-area: centre; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: transparent; }
 .agent-monitor { grid-area: monitor; border-left: 1px solid var(--border); background: var(--surface); }
 
 @media (max-width: 1100px) {
@@ -341,23 +343,25 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 
 /* State strip */
 .state-strip {
-  padding: 10px 18px;
+  padding: 7px 16px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   display: grid;
-  gap: 6px;
+  gap: 5px;
+  flex-shrink: 0;
 }
-.state-strip ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; }
+.state-strip ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 4px; align-items: center; }
 .state {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
   text-transform: capitalize;
+  white-space: nowrap;
 }
 .state-done { background: var(--ok-bg); color: var(--ok); border-color: var(--ok-border); }
 .state-current {
@@ -369,38 +373,71 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .state-stop { border: 1px dashed var(--border-strong); background: transparent; }
 .state-stop.state-current { background: var(--bad); border-color: var(--bad); color: #fff; box-shadow: none; }
 
-/* Controls */
-.controls-bar {
+/* Controls shell: top utility bar + spacious centre children + bottom action dock */
+.controls-shell {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 18px;
-  background: var(--card-bg);
-  border-bottom: 1px solid var(--border);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
-.controls-row {
+.controls-utility {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  background: var(--card-bg);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
 }
-.controls-bar label { font-size: 12px; color: var(--text-secondary); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
-.controls-bar input, .controls-bar select {
+.controls-left { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.mode-wrap { font-size: 12px; color: var(--text-secondary); font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.controls-ticket { display: flex; flex: 1; min-width: 240px; align-items: center; gap: 6px; }
+.controls-shell input, .controls-shell select {
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  padding: 6px 10px;
-  font-size: 12.5px;
+  padding: 5px 9px;
+  font-size: 12px;
   outline: none;
 }
-.controls-bar input:focus, .controls-bar select:focus {
+.controls-shell input:focus, .controls-shell select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
-.controls-bar .ticket-input { flex: 1; min-width: 220px; }
+.new-id-input { width: 92px; flex-shrink: 0; }
+.controls-shell .ticket-input { flex: 1; min-width: 140px; }
+.controls-error { width: 100%; font-size: 12px; }
 .danger-btn { color: var(--bad); border-color: var(--bad-border); background: var(--bad-bg); }
-.danger-btn:hover:not(:disabled) { background: var(--bad); color: #fff; border-color: var(--bad); }
+.danger-btn:hover:not(:disabled), .danger-btn.armed { background: var(--bad); color: #fff; border-color: var(--bad); }
+
+.controls-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.dock-reset { margin-left: auto; }
+
+/* Issue Header Banner in Centre Pane */
+.issue-header-bar {
+  padding: 10px 16px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: grid;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.issue-header-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.issue-headline { font-size: 15px; font-weight: 700; color: var(--text); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue-header-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; color: var(--text-secondary); }
+.tab-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--warn); display: inline-block; margin-left: 6px; vertical-align: middle; }
 
 /* Tabs */
 .tabs {
@@ -766,3 +803,44 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 .audit-log-summary { flex: 1; min-width: 220px; color: var(--text); }
 .audit-log-right { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .agent-card.working { border-color: var(--info); box-shadow: 0 0 0 1px var(--info-border); }
+.agent-idle-dim { opacity: 0.78; }
+.agent-card-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.agent-card-sub { font-size: 10.5px; color: var(--muted); }
+.agent-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin-top: 8px;
+  font-size: 11px;
+}
+.agent-metrics-grid div { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.agent-metrics-grid span { color: var(--muted); }
+.agent-metrics-grid b { font-family: var(--mono); font-weight: 600; color: var(--text); }
+.agent-last-err { margin-top: 6px; font-size: 11px; word-break: break-word; }
+
+.issue-filter {
+  width: 100%;
+  margin-bottom: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  outline: none;
+}
+.issue-filter:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.issue-progress { display: block; height: 3px; width: 100%; border-radius: 99px; background: var(--surface-2); overflow: hidden; margin-top: 2px; }
+.issue-progress-fill { display: block; height: 100%; background: var(--accent-gradient); transition: width 0.25s var(--ease); }
+
+.term-empty { padding: 14px 10px; max-width: 620px; }
+.term-empty-title { font-weight: 700; font-size: 14px; color: #f8fafc; margin-bottom: 6px; }
+.term-empty-desc { color: #cbd5e1; margin: 0 0 10px; font-size: 13px; }
+
+.plan-progress { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; }
+.plan-progress-bar { flex: 1; height: 6px; border-radius: 99px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
+.plan-progress-fill { height: 100%; background: var(--ok); transition: width 0.25s var(--ease); }
+
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.audit-card-warn { border-color: var(--warn-border); }
+.audit-card-bad { border-color: var(--bad-border); }

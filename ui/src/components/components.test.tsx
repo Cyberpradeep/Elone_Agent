@@ -55,6 +55,25 @@ describe("IssueList", () => {
     render(<IssueList issues={null} error="HTTP 503" selected={null} onSelect={() => undefined} />);
     expect(screen.getByRole("alert")).toHaveTextContent("HTTP 503");
   });
+
+  it("filters issues by search query and separates Resolved vs Attention KPIs", () => {
+    render(
+      <IssueList
+        issues={[
+          issue({ issue_id: "INC-2041", title: "Spooler stopped", state: "RECEIVED" }),
+          issue({ issue_id: "INC-2042", title: "DNS flush", final_status: "SUCCESS", state: "COMPLETED" }),
+          issue({ issue_id: "INC-2045", title: "Backup failed", final_status: "FAILED", state: "NEEDS_HUMAN" }),
+        ]}
+        error={null}
+        selected="INC-2041"
+        onSelect={() => undefined}
+      />,
+    );
+    expect(screen.getByText("3 open · 1 attn")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Filter issues"), { target: { value: "DNS" } });
+    expect(screen.getByText("DNS flush")).toBeInTheDocument();
+    expect(screen.queryByText("Spooler stopped")).not.toBeInTheDocument();
+  });
 });
 
 describe("StateStrip", () => {
@@ -211,6 +230,28 @@ describe("EvidenceModal", () => {
     expect(screen.getByText("Get-Service Spooler")).toBeInTheDocument();
     expect(screen.getByText("exit=0")).toBeInTheDocument();
     expect(screen.getAllByText("Running").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("AgentMonitor pipeline roster and pre-run terminal prompt", () => {
+  it("renders full A1-A6 pipeline roster even before any agent activity", () => {
+    render(<AgentMonitor error={null} data={{ agents: [], totals: { tokens_in: 0, tokens_out: 0, cost_usd: 0, cost_complete: true, tool_calls: 0, retries: 0 } }} />);
+    expect(screen.getByRole("article", { name: "a1_intake" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "output_validator" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "a6_verifier" })).toBeInTheDocument();
+  });
+
+  it("shows informative pre-run state when an issue has not executed yet", () => {
+    render(
+      <LiveTerminal
+        items={[]}
+        status="open"
+        missedEvents={false}
+        issue={issue({ issue_id: "INC-2041", title: "Spooler stuck", state: "RECEIVED", mode: "SUPERVISED" })}
+      />,
+    );
+    expect(screen.getByText(/INC-2041 has not run yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mode is SUPERVISED/i)).toBeInTheDocument();
   });
 });
 

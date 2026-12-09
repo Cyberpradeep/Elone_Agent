@@ -9,7 +9,13 @@ const HEADLINE: Record<string, string> = {
   STOPPED: "Stopped by an operator",
 };
 
-export function ResultPopup({ issue, onClose }: { issue: IssueSummary; onClose: () => void }) {
+interface Props {
+  issue: IssueSummary;
+  onClose: () => void;
+  onInspectReport?: () => void;
+}
+
+export function ResultPopup({ issue, onClose, onInspectReport }: Props) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const status = issue.final_status ?? "";
   const resolved = status === "SUCCESS";
@@ -42,9 +48,23 @@ export function ResultPopup({ issue, onClose }: { issue: IssueSummary; onClose: 
         )}
         <h3>Next step</h3>
         <p>{issue.next_action ?? "Review the report."}</p>
-        <button type="button" className="primary" ref={closeButton} onClick={onClose}>
-          Close
-        </button>
+        <div className="modal-actions">
+          {onInspectReport && (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => {
+                onInspectReport();
+                onClose();
+              }}
+            >
+              Inspect Report
+            </button>
+          )}
+          <button type="button" className="primary" ref={closeButton} onClick={onClose}>
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import type { EvidenceRecord } from "./api/types";
 import { AgentMonitor } from "./components/AgentMonitor";
 import { AuditTab } from "./components/AuditTab";
 import { AutonomyTab } from "./components/AutonomyTab";
+import { Badge } from "./components/Badge";
 import { EvidenceModal } from "./components/EvidenceModal";
 import { ExecutionPlanTab } from "./components/ExecutionPlanTab";
 import { IssueList } from "./components/IssueList";
@@ -170,17 +171,14 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
             <h1>
               SOP Execution Console <span className="brand-tag">EXECUTION</span>
             </h1>
-            <span className="muted" style={{ fontSize: 12 }}>
-              {issue ? `${issue.issue_id} · ${issue.sop_id ?? "no SOP"} · ${issue.mode ?? "SUPERVISED"}` : "Governance Hub · Real + Safe Automation"}
+            <span className="muted" style={{ fontSize: 11.5 }}>
+              Governance Hub · Safe + Live Automation
             </span>
           </div>
         </div>
         <div className="top-chips">
           <span className="top-pill">Source <b>Governance Hub</b></span>
           {issue && <span className="top-pill">State <b>{issue.state}</b></span>}
-          {issue && issue.steps_total > 0 && (
-            <span className="top-pill">Progress <b>{issue.steps_done}/{issue.steps_total} steps</b></span>
-          )}
         </div>
         <div className="top-actions">
           <button type="button" className="ghost" aria-label="Toggle theme" onClick={toggleTheme}>
@@ -195,7 +193,6 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
       <IssueList issues={issues.data} error={issues.error} selected={issueId} onSelect={setSelected} />
 
       <main className="centre">
-        <StateStrip state={issue?.state ?? null} />
         <RunControls
           api={api}
           issueId={issueId}
@@ -204,80 +201,110 @@ export function Console({ api, onSignOut }: { api: Api; onSignOut: () => void })
           currentMode={issue?.mode ?? null}
           onSelectIssue={setSelected}
           onRefresh={issues.refresh}
-        />
-        {issue?.state === "AWAITING_APPROVAL" && tab !== "plan" && (
-          <div className="gate-banner" role="status">
-            <span>
-              <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>. Sign off the compiled plan before tools can execute.
-            </span>
-            <button type="button" className="primary" onClick={() => setTab("plan")}>
-              Review &amp; Approve Plan
-            </button>
+        >
+          {issue && (
+            <div className="issue-header-bar">
+              <div className="issue-header-top">
+                <h2 className="issue-headline">
+                  <span className="mono">{issue.issue_id}</span> · {issue.title}
+                </h2>
+                <Badge value={issue.final_status ?? issue.state} />
+              </div>
+              <div className="issue-header-sub">
+                <span className={`priority priority-${issue.priority}`}>{issue.priority}</span>
+                <span className="mono">{issue.sop_id ?? "No SOP matched yet"}</span>
+                <span>· Mode <b>{issue.mode ?? "SUPERVISED"}</b></span>
+                {issue.steps_total > 0 && <span className="mono">· {issue.steps_done}/{issue.steps_total} done</span>}
+              </div>
+            </div>
+          )}
+
+          <StateStrip state={issue?.state ?? null} />
+
+          {issue?.state === "AWAITING_APPROVAL" && tab !== "plan" && (
+            <div className="gate-banner" role="status">
+              <span>
+                <strong>Approval Gate:</strong> {issue.issue_id} paused at <code className="mono">AWAITING_APPROVAL</code>. Sign off the compiled plan before tools execute.
+              </span>
+              <button type="button" className="primary" onClick={() => setTab("plan")}>
+                Review &amp; Approve Plan
+              </button>
+            </div>
+          )}
+
+          <div role="tablist" className="tabs" aria-label="Run views">
+            {TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                className={`tab${tab === t.id ? " active" : ""}`}
+                onClick={() => setTab(t.id)}
+              >
+                {t.label}
+                {t.id === "plan" && issue?.state === "AWAITING_APPROVAL" && (
+                  <span className="tab-dot" aria-hidden="true" />
+                )}
+              </button>
+            ))}
           </div>
-        )}
-        <div role="tablist" className="tabs" aria-label="Run views">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              className={`tab${tab === t.id ? " active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" className="tab-panel">
-          {!issueId && tab !== "autonomy" && tab !== "how" && <p className="muted">Select an issue.</p>}
-          {issueId && tab === "terminal" && (
-            <LiveTerminal
-              items={stream.items}
-              status={stream.status}
-              missedEvents={stream.missedEvents}
-              onInspectEvidence={inspectEvidence}
-            />
-          )}
-          {issueId && tab === "tools" && (
-            <ToolsTab required={required.data} registry={registry.data} error={registry.error ?? required.error} />
-          )}
-          {issueId && tab === "audit" && (
-            <AuditTab events={audit.data} error={audit.error} onVerify={verify} onInspectEvidence={inspectEvidence} />
-          )}
-          {issueId && tab === "plan" && (
-            <ExecutionPlanTab
-              plan={plan.data}
-              approvals={approvals.data}
-              error={plan.error}
-              events={stream.items}
-              onInspectEvidence={inspectEvidence}
-              onApprove={approve}
-              onReject={reject}
-            />
-          )}
-          {issueId && tab === "report" && (
-            <ReportTab report={report.data} error={report.error} onInspectEvidence={inspectEvidence} />
-          )}
-          {tab === "autonomy" && <AutonomyTab data={scorecards.data} error={scorecards.error} onPromote={promote} />}
-          {tab === "how" && (
-            <section className="track-a" aria-label="How it works">
-              <h3>Flow &amp; Safety Guarantees</h3>
-              <ol>
-                <li><strong>A1 Intake &amp; Hub Verification:</strong> Scans ticket text for injections/secrets, matches a signed Hub SOP (Ed25519 + SHA-256 + clearance check).</li>
-                <li><strong>A2 Planner &amp; A3 Discovery:</strong> Builds an immutable <code className="mono">plan_hash</code> from dual-approved tool bindings and checks CMDB env (<code className="mono">TEST</code> / <code className="mono">PROD</code>) &amp; locks.</li>
-                <li><strong>A4 Policy &amp; A8 Approval Gate:</strong> Elevates <code className="mono">PROD</code> risk +1; enforces separation of duties, role caps, and dual L4 sign-off before execution.</li>
-                <li><strong>A5 Execution &amp; A6 Verification:</strong> Checks Kill Switch &amp; Hub status before mutations, verifies independently, and logs a tamper-evident hash-chained audit report.</li>
-              </ol>
-            </section>
-          )}
-        </div>
+
+          <div role="tabpanel" className="tab-panel">
+            {!issueId && tab !== "autonomy" && tab !== "how" && <p className="muted">Select an issue.</p>}
+            {issueId && tab === "terminal" && (
+              <LiveTerminal
+                items={stream.items}
+                status={stream.status}
+                missedEvents={stream.missedEvents}
+                issue={issue}
+                onInspectEvidence={inspectEvidence}
+              />
+            )}
+            {issueId && tab === "tools" && (
+              <ToolsTab required={required.data} registry={registry.data} error={registry.error ?? required.error} />
+            )}
+            {issueId && tab === "audit" && (
+              <AuditTab events={audit.data} error={audit.error} onVerify={verify} onInspectEvidence={inspectEvidence} />
+            )}
+            {issueId && tab === "plan" && (
+              <ExecutionPlanTab
+                plan={plan.data}
+                approvals={approvals.data}
+                error={plan.error}
+                events={stream.items}
+                onInspectEvidence={inspectEvidence}
+                onApprove={approve}
+                onReject={reject}
+              />
+            )}
+            {issueId && tab === "report" && (
+              <ReportTab report={report.data} error={report.error} onInspectEvidence={inspectEvidence} />
+            )}
+            {tab === "autonomy" && <AutonomyTab data={scorecards.data} error={scorecards.error} onPromote={promote} />}
+            {tab === "how" && (
+              <section className="track-a" aria-label="How it works">
+                <h3>Flow &amp; Safety Guarantees</h3>
+                <ol>
+                  <li><strong>A1 Intake &amp; Hub Verification:</strong> Scans ticket text for injections/secrets, matches a signed Hub SOP (Ed25519 + SHA-256 + clearance check).</li>
+                  <li><strong>A2 Planner &amp; A3 Discovery:</strong> Builds an immutable <code className="mono">plan_hash</code> from dual-approved tool bindings and checks CMDB env (<code className="mono">TEST</code> / <code className="mono">PROD</code>) &amp; locks.</li>
+                  <li><strong>A4 Policy &amp; A8 Approval Gate:</strong> Elevates <code className="mono">PROD</code> risk +1; enforces separation of duties, role caps, and dual L4 sign-off before execution.</li>
+                  <li><strong>A5 Execution &amp; A4 Validator:</strong> Checks Kill Switch &amp; Hub status before mutations, validates each output cleanly, verifies independently, and logs a tamper-evident hash-chained audit report.</li>
+                </ol>
+              </section>
+            )}
+          </div>
+        </RunControls>
       </main>
 
       <AgentMonitor data={monitor.data} error={monitor.error} />
 
       {showPopup && issue && (
-        <ResultPopup issue={issue} onClose={() => setDismissed((prev) => new Set(prev).add(issue.issue_id))} />
+        <ResultPopup
+          issue={issue}
+          onClose={() => setDismissed((prev) => new Set(prev).add(issue.issue_id))}
+          onInspectReport={() => setTab("report")}
+        />
       )}
 
       <EvidenceModal

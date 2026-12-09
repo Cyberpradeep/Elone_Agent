@@ -262,8 +262,9 @@ export function AuditTab({ events, error, onVerify, onInspectEvidence }: Props) 
           <h3 style={{ marginTop: 4 }}>Agent Executions (click to inspect logs)</h3>
           {timeline.groups.map((g) => {
             const isOpen = openAgent === g.actor;
+            const toneClass = g.groupStatus === "FAILED" ? " audit-card-bad" : g.retries > 0 || g.groupStatus === "WARNING" ? " audit-card-warn" : "";
             return (
-              <div key={g.actor} className={`audit-agent-card${isOpen ? " open" : ""}`}>
+              <div key={g.actor} className={`audit-agent-card${toneClass}${isOpen ? " open" : ""}`}>
                 <button
                   type="button"
                   className="audit-agent-toggle"

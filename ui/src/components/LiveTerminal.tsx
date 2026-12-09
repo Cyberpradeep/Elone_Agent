@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StreamStatus } from "../api/sse";
-import type { EventStatus, StreamItem } from "../api/types";
+import type { EventStatus, IssueSummary, StreamItem } from "../api/types";
 import { parseUtc, timeOfDay } from "../format";
 import { Badge } from "./Badge";
 
@@ -14,18 +14,27 @@ const STATUS_TEXT: Record<StreamStatus, string> = {
   closed: "Not connected",
 };
 
+const MODE_HINT: Record<string, string> = {
+  SHADOW: "Mode is SHADOW: runs A1–A4 planning and policy checks without executing mutations.",
+  SUPERVISED: "Mode is SUPERVISED: prepares plan and pauses at Approval Gate before running commands.",
+  POLICY_BASED: "Mode is POLICY_BASED: promoted SOPs execute under policy; unpromoted or high-risk steps gate for approval.",
+};
+
 interface Props {
   items: StreamItem[];
   status: StreamStatus;
   missedEvents: boolean;
+  issue?: IssueSummary | null;
   onInspectEvidence?: (evidenceId: string) => void;
 }
 
-export function LiveTerminal({ items, status, missedEvents, onInspectEvidence }: Props) {
+export function LiveTerminal({ items, status, missedEvents, issue, onInspectEvidence }: Props) {
   const [agent, setAgent] = useState("");
   const [eventStatus, setEventStatus] = useState("");
   const [query, setQuery] = useState("");
+  const [onlyIssues, setOnlyIssues] = useState(false);
   const [follow, setFollow] = useState(true);
+  const [copied, setCopied] = useState(false);
   const bottom = useRef<HTMLDivElement>(null);
 
   const agents = useMemo(() => [...new Set(items.map((i) => i.event.agent))].sort(), [items]);
@@ -34,6 +43,7 @@ export function LiveTerminal({ items, status, missedEvents, onInspectEvidence }:
     (i) =>
       (!agent || i.event.agent === agent) &&
       (!eventStatus || i.event.status === eventStatus) &&
+      (!onlyIssues || ["FAILED", "BLOCKED", "WARNING"].includes(i.event.status)) &&
       (!needle ||
         i.event.message.toLowerCase().includes(needle) ||
         i.event.agent.toLowerCase().includes(needle) ||
@@ -63,6 +73,18 @@ export function LiveTerminal({ items, status, missedEvents, onInspectEvidence }:
   useEffect(() => {
     if (follow) bottom.current?.scrollIntoView?.({ block: "end" });
   }, [shown.length, follow]);
+
+  function copyLogs() {
+    const lines = shown
+      .map(
+        ({ event: e }) =>
+          `${timeOfDay(e.timestamp)} [${e.agent}]${e.step_number !== null ? ` S${e.step_number}` : ""} ${e.status}: ${e.message}`,
+      )
+      .join("\n");
+    void navigator.clipboard?.writeText(lines);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  }
 
   return (
     <section className="terminal" aria-label="Live terminal">
@@ -97,8 +119,16 @@ export function LiveTerminal({ items, status, missedEvents, onInspectEvidence }:
           onChange={(e) => setQuery(e.target.value)}
         />
         <label className="checkbox">
+          <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} /> Errors only
+        </label>
+        <label className="checkbox">
           <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow
         </label>
+        {shown.length > 0 && (
+          <button type="button" className="evd-btn" onClick={copyLogs}>
+            {copied ? "Copied" : "Copy logs"}
+          </button>
+        )}
       </div>
 
       {items.length > 0 && (
@@ -118,41 +148,60 @@ export function LiveTerminal({ items, status, missedEvents, onInspectEvidence }:
         </p>
       )}
       <div className="terminal-body" role="log" aria-live="polite">
-        {shown.length === 0 && <p className="muted">Waiting for events…</p>}
-        <table className="terminal-table">
-          <tbody>
-            {shown.map(({ seq, event }) => (
-              <tr key={seq} className={event.status === "FAILED" || event.status === "BLOCKED" ? "term-row-bad" : ""}>
-                <td className="mono muted">{timeOfDay(event.timestamp)}</td>
-                <td className="mono agent">{event.agent}</td>
-                <td className="mono muted">{event.step_number !== null ? `S${event.step_number}` : "—"}</td>
-                <td>
-                  <Badge value={event.status} />
-                </td>
-                <td className="message">{event.message}</td>
-                <td className="mono muted">{event.duration_ms !== null ? `${event.duration_ms} ms` : ""}</td>
-                <td className="mono muted">{event.retry ? `retry ${event.retry}` : ""}</td>
-                <td className="mono muted">
-                  {event.evidence_id ? (
-                    onInspectEvidence ? (
-                      <button
-                        type="button"
-                        className="evd-btn mono"
-                        onClick={() => onInspectEvidence(event.evidence_id!)}
-                      >
-                        {event.evidence_id}
-                      </button>
+        {items.length === 0 ? (
+          issue ? (
+            <div className="term-empty">
+              <div className="term-empty-title">
+                {issue.issue_id} {issue.state === "RECEIVED" ? "has not run yet." : `is ${issue.state.toLowerCase()}.`}
+              </div>
+              <p className="term-empty-desc">
+                {issue.sop_id ? `Matched SOP: ${issue.sop_id} · ` : ""}Target summary: {issue.title}
+              </p>
+              <p className="muted">
+                Press <strong>Start</strong> below. {MODE_HINT[issue.mode ?? "SUPERVISED"] ?? ""}
+              </p>
+            </div>
+          ) : (
+            <p className="muted">Waiting for events…</p>
+          )
+        ) : shown.length === 0 ? (
+          <p className="muted">No events match current filter.</p>
+        ) : (
+          <table className="terminal-table">
+            <tbody>
+              {shown.map(({ seq, event }) => (
+                <tr key={seq} className={event.status === "FAILED" || event.status === "BLOCKED" ? "term-row-bad" : ""}>
+                  <td className="mono muted">{timeOfDay(event.timestamp)}</td>
+                  <td className="mono agent">{event.agent}</td>
+                  <td className="mono muted">{event.step_number !== null ? `S${event.step_number}` : "—"}</td>
+                  <td>
+                    <Badge value={event.status} />
+                  </td>
+                  <td className="message">{event.message}</td>
+                  <td className="mono muted">{event.duration_ms !== null ? `${event.duration_ms} ms` : ""}</td>
+                  <td className="mono muted">{event.retry ? `retry ${event.retry}` : ""}</td>
+                  <td className="mono muted">
+                    {event.evidence_id ? (
+                      onInspectEvidence ? (
+                        <button
+                          type="button"
+                          className="evd-btn mono"
+                          onClick={() => onInspectEvidence(event.evidence_id!)}
+                        >
+                          {event.evidence_id}
+                        </button>
+                      ) : (
+                        event.evidence_id
+                      )
                     ) : (
-                      event.evidence_id
-                    )
-                  ) : (
-                    ""
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                      ""
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         <div ref={bottom} />
       </div>
     </section>

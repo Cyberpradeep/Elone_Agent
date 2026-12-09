@@ -128,6 +128,13 @@ function ParameterPreview({ params }: { params: Record<string, unknown> }) {
 export function ExecutionPlanTab({ plan, approvals, error, events, auditEvents, onInspectEvidence, onApprove, onReject }: Props) {
   const stepStates = buildStepMap(events, auditEvents);
   const hasRuntime = stepStates.size > 0;
+  const doneCount = plan
+    ? plan.steps.filter((s) => {
+        const st = stepStates.get(s.step_number)?.status;
+        return st && !["PENDING", "RUNNING"].includes(st);
+      }).length
+    : 0;
+  const pct = plan && plan.steps.length > 0 ? Math.round((doneCount / plan.steps.length) * 100) : 0;
 
   return (
     <section aria-label="Execution plan">
@@ -138,8 +145,16 @@ export function ExecutionPlanTab({ plan, approvals, error, events, auditEvents, 
           <div className="toolbar">
             <strong>{plan.sop.sop_id}</strong> <span className="muted">v{plan.sop.version} · {plan.sop.classification}</span>
             <span className="mono muted" title={plan.plan_hash}>plan_hash: {shortHash(plan.plan_hash)}</span>
-            <span className="muted">{plan.steps.length} step(s)</span>
+            <span className="muted">{hasRuntime ? `${doneCount}/${plan.steps.length} done` : `${plan.steps.length} step(s)`}</span>
           </div>
+          {hasRuntime && (
+            <div className="plan-progress" aria-label="Step progress">
+              <div className="plan-progress-bar">
+                <div className="plan-progress-fill" style={{ width: `${pct}%` }} />
+              </div>
+              <span className="mono muted">{pct}%</span>
+            </div>
+          )}
           <ApprovalWindow data={approvals} onApprove={onApprove} onReject={onReject} />
           <table className="data-table">
             <thead>
