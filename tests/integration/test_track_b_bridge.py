@@ -1,18 +1,20 @@
 """Integration tests for the Track B orchestrator bridge (mock adapters only)."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+import logging
 import threading
 import time
 
 import pytest
 
-from agents.a3_discovery import InMemoryLockManager, ToolDiscovery, synthetic_pilot_cmdb
+from agents.a3_discovery import InMemoryLockManager, LockConflictError, ToolDiscovery, synthetic_pilot_cmdb
 from agents.a5_execution import InMemoryAuditSink, StepContext, StepExecutor
 from agents.a6_verification import StepVerifier
 from agents.track_b_bridge import RealExecutorBridge, RealVerifierBridge
 from contracts.plan import ExecutionPlan, ExecutionStep
 from contracts.policy import RiskLevelEnum
 from contracts.sop import SOPReference
+from contracts.verification import StepVerification
 from orchestrator.state_graph import create_orchestrator_graph
 from tools.adapters.mock import build_mock_registry, MockFaultEnum
 from hub_client.mock_hub import MockHubService
@@ -518,3 +520,354 @@ def test_verify_without_bound_plan_is_inconclusive(track_b):
     verification = bridge.verify_step(1, run_id="run-test")
     assert verification["passed"] is False
     assert verification["status"] == "INCONCLUSIVE"
+
+
+# ---------------------------------------------------------------------------
+# PR #4 review: read-only steps pass without a check; leases released safely
+# ---------------------------------------------------------------------------
+
+SERVICE = {"name": "Spooler", "target_host": "PRN-SRV-01"}
+
+
+def _two_step_plan(canonical_hash="0" * 64, issue_id="INC-2041"):
+    sop = SOPReference(sop_id="SOP-WIN-014", version="1.0.0", canonical_hash=canonical_hash,
+                       title="Print Spooler Recovery", tenant_id="tenant-test")
+    return ExecutionPlan.create(issue_id=issue_id, sop=sop, steps=[
+        ExecutionStep(step_number=1, title="Read spooler", tool_name="winrm_jea", operation="get_service",
+                      parameters=dict(SERVICE), risk_level=RiskLevelEnum.LEVEL_1_READONLY, timeout_seconds=1),
+        ExecutionStep(step_number=2, title="Restart spooler", tool_name="winrm_jea", operation="restart_service",
+                      parameters=dict(SERVICE), risk_level=RiskLevelEnum.LEVEL_3_HIGH_MUTATION, timeout_seconds=1),
+    ])
+
+
+def _bridge_for(track_b, run_id, plan, timeout=1.0):
+    """A bridge with exactly one bound run and no fixture-held lease on the host."""
+    audit, _, _, _, _, executor, verifier = track_b
+    executor.locks.release_all("run-test")
+    bridge = RealExecutorBridge(executor=executor, verifier=verifier, audit=audit,
+                                cmdb=synthetic_pilot_cmdb("tenant-test"), per_step_timeout_seconds=timeout)
+    bridge.set_run_context(run_id, plan.issue_id, "tenant-test", plan.plan_hash, plan)
+    return bridge
+
+
+def _ctx(run_id, plan):
+    return {"run_id": run_id, "issue_id": plan.issue_id, "tenant_id": "tenant-test",
+            "plan_hash": plan.plan_hash, "plan": plan}
+
+
+def _host_key(track_b):
+    return track_b[3].lock_keys[0]
+
+
+def _missing_service_plan():
+    """Restarting a service that does not exist fails definitely (non-retryable, nothing changed)."""
+    sop = SOPReference(sop_id="SOP-WIN-014", version="1.0.0", canonical_hash="0" * 64,
+                       title="Restart missing service", tenant_id="tenant-test")
+    return ExecutionPlan.create(issue_id="INC-2041", sop=sop, steps=[
+        ExecutionStep(step_number=1, title="Restart missing", tool_name="winrm_jea", operation="restart_service",
+                      parameters={"name": "NoSuchSvc", "target_host": "PRN-SRV-01"},
+                      risk_level=RiskLevelEnum.LEVEL_3_HIGH_MUTATION, timeout_seconds=1)])
+
+
+def _key_for(track_b, plan):
+    found = ToolDiscovery(track_b[5].registry, synthetic_pilot_cmdb("tenant-test"), track_b[5].locks)
+    return found.discover(plan, "tenant-test").steps[0]
+
+
+def _wait_until(predicate, seconds=2.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+class _FailingAudit:
+    """Wraps the sink and fails one chosen event type (optionally only one phase)."""
+
+    def __init__(self, sink, event_value, phase=None):
+        self.sink, self.event_value, self.phase, self.armed = sink, event_value, phase, False
+
+    def record(self, event_type, issue_id, tenant_id, actor, payload):
+        if self.armed and event_type.value == self.event_value and (
+                self.phase is None or payload.get("phase") == self.phase):
+            raise RuntimeError("audit store down")
+        return self.sink.record(event_type, issue_id, tenant_id, actor, payload)
+
+
+class _GatedWorker:
+    """Runs the real executor only after the test opens the gate, so a step can outlive its timeout."""
+
+    def __init__(self, executor):
+        self.executor = executor
+        self.gate = threading.Event()
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.futures = []
+
+    def submit(self, ctx):
+        def run():
+            self.gate.wait(5)
+            return self.executor.execute_step(ctx)
+        future = self.pool.submit(run)
+        self.futures.append(future)
+        return future
+
+
+def test_read_only_then_restart_plan_completes_through_graph(track_b):
+    hub = MockHubService()
+    plan = _two_step_plan(hub.get_sop_status("SOP-WIN-014")["canonical_hash"])
+    bridge = _bridge_for(track_b, "run-two-step", plan)
+    graph = create_orchestrator_graph(executor=bridge, verifier=bridge, hub_service=hub,
+                                      interrupt_on_approval=False)
+    state = {
+        "workflow_state": "RECEIVED", "issue_id": plan.issue_id, "environment": "DEV",
+        "mode": "POLICY_BASED", "approval_status": "APPROVED",
+        "plan": {"plan_hash": plan.plan_hash,
+                 "sop": {"sop_id": "SOP-WIN-014", "canonical_hash": plan.sop.canonical_hash},
+                 "steps": [{"step_number": s.step_number, "title": s.title, "tool_name": s.tool_name,
+                            "operation": s.operation, "parameters": dict(s.parameters),
+                            "risk_level": int(s.risk_level), "timeout_seconds": 1} for s in plan.steps]},
+    }
+
+    final = graph.invoke(state)
+
+    assert final["workflow_state"] == "COMPLETED"
+    read_check, restart_check = final["verification_results"]
+    assert read_check["passed"] is True and read_check["status"] == "NOT_REQUIRED"
+    assert read_check["evidence"]["evidence_ids"]
+    assert restart_check["passed"] is True and restart_check["status"] == "PASSED"
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+
+
+def test_read_only_step_without_evidence_does_not_pass(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-read", plan)
+    assert bridge.execute_step(plan.steps[0], _ctx("run-read", plan))["success"] is True
+    assert bridge.verify_step(1, run_id="run-read")["passed"] is True
+
+    key = ("tenant-test", plan.issue_id, "run-read", 1)
+    bridge._results[key] = bridge._results[key].model_copy(update={"evidence": []})
+    verification = bridge.verify_step(1, run_id="run-read")
+
+    assert verification["passed"] is False
+    assert verification["status"] == "NOT_REQUIRED"
+    assert "not accepted" in verification["message"]
+
+
+def test_read_only_pass_requires_success_and_registry(track_b, monkeypatch):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-read", plan)
+    bridge.execute_step(plan.steps[0], _ctx("run-read", plan))
+    key = ("tenant-test", plan.issue_id, "run-read", 1)
+    stored = bridge._results[key]
+
+    bridge._results[key] = stored.model_copy(update={"status": stored.status.__class__("FAILED")})
+    assert bridge._read_only_evidence_ids(plan.steps[0], bridge._results[key]) == []
+    bridge._results[key] = stored
+
+    registry = bridge.executor.registry
+    monkeypatch.setattr(registry, "get_spec", lambda name: (_ for _ in ()).throw(ValueError("unknown tool")))
+    assert bridge.verify_step(1, run_id="run-read")["passed"] is False
+    monkeypatch.setattr(registry, "get_spec", lambda name: (_ for _ in ()).throw(RuntimeError("registry down")))
+    assert bridge.verify_step(1, run_id="run-read")["passed"] is False
+    monkeypatch.undo()
+
+    bridge.executor = None
+    assert bridge.verify_step(1, run_id="run-read")["passed"] is False
+
+
+def test_not_required_for_state_changing_step_does_not_pass(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-change", plan)
+
+    class NoCheckVerifier:
+        def verify(self, plan, step, result):
+            return StepVerification(step_number=step.step_number, required=False, reason="No check configured")
+
+    bridge.verifier = NoCheckVerifier()
+    assert bridge.execute_step(plan.steps[1], _ctx("run-change", plan))["success"] is True
+    verification = bridge.verify_step(2, run_id="run-change")
+    assert verification["passed"] is False
+    assert verification["status"] == "NOT_REQUIRED"
+
+
+def test_failed_restart_releases_lease_at_once(track_b):
+    plan = _missing_service_plan()
+    key = _key_for(track_b, plan).resource_key
+    bridge = _bridge_for(track_b, "run-fail", plan)
+
+    result = bridge.execute_step(plan.steps[0], _ctx("run-fail", plan))
+
+    assert result["status"] == "FAILED" and result["outcome_unknown"] is False
+    assert track_b[5].locks.holder(key) is None
+    assert "run-fail" not in bridge._acquired_leases
+    taken = track_b[5].locks.acquire(key, "run-other")  # Another run gets the host at once
+    assert taken.owner == "run-other"
+
+
+def test_blocked_without_worker_releases_lease(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-blocked", plan)
+    bridge.worker = None
+    result = bridge.execute_step(plan.steps[1], _ctx("run-blocked", plan))
+    assert result["status"] == "BLOCKED"
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+
+
+def test_caller_provided_lease_is_not_released_by_bridge(track_b):
+    plan = _missing_service_plan()
+    found = _key_for(track_b, plan)
+    bridge = _bridge_for(track_b, "run-caller", plan)
+    lease = track_b[5].locks.acquire(found.resource_key, "run-caller")
+    context = {**_ctx("run-caller", plan), "discovery": found, "lease": lease}
+    assert bridge.execute_step(plan.steps[0], context)["status"] == "FAILED"
+    track_b[5].locks.validate(lease)  # Still held: the caller owns it
+
+
+def test_audit_failure_before_verify_releases_lease(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-audit", plan)
+    assert bridge.execute_step(plan.steps[1], _ctx("run-audit", plan))["success"] is True
+    assert track_b[5].locks.holder(_host_key(track_b)).owner == "run-audit"
+
+    failing = _FailingAudit(bridge.audit, "STEP_VERIFIED", phase="before")
+    bridge.audit, failing.armed = failing, True
+    verification = bridge.verify_step(2, run_id="run-audit")
+
+    assert verification["passed"] is False and verification["status"] == "INCONCLUSIVE"
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+    assert "run-audit" not in bridge._acquired_leases
+
+
+def test_audit_failure_after_action_releases_lease(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-after", plan)
+    failing = _FailingAudit(bridge.audit, "STEP_FINISHED")
+    bridge.audit, failing.armed = failing, True
+    result = bridge.execute_step(plan.steps[1], _ctx("run-after", plan))
+    assert result["success"] is False and result["outcome_unknown"] is True
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+
+
+def test_verify_without_stored_result_releases_lease(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-none", plan)
+    lease = track_b[5].locks.acquire(_host_key(track_b), "run-none")
+    bridge._acquired_leases["run-none"] = [lease]
+    verification = bridge.verify_step(2, run_id="run-none")
+    assert verification["passed"] is False
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+
+
+def test_timeout_holds_lease_until_background_call_ends(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-slow", plan, timeout=0.05)
+    worker = _GatedWorker(bridge.executor)
+    bridge.worker = worker
+    key = _host_key(track_b)
+    try:
+        result = bridge.execute_step(plan.steps[1], _ctx("run-slow", plan))
+        assert result["outcome_unknown"] is True and result["status"] == "OUTCOME_UNKNOWN"
+
+        # The action may still be running: the lease stays, even through verify_step
+        assert track_b[5].locks.holder(key).owner == "run-slow"
+        assert bridge.verify_step(2, run_id="run-slow")["passed"] is False
+        assert track_b[5].locks.holder(key).owner == "run-slow"
+        with pytest.raises(LockConflictError):
+            track_b[5].locks.acquire(key, "run-other")
+        # The same run cannot start a second action on the host while the first may be running
+        retry = bridge.execute_step(plan.steps[1], _ctx("run-slow", plan))
+        assert retry["status"] == "BLOCKED" and retry["stderr"] == "ACTION_IN_FLIGHT"
+
+        worker.gate.set()
+        worker.futures[0].result(timeout=5)
+        assert _wait_until(lambda: track_b[5].locks.holder(key) is None)
+        assert _wait_until(lambda: not bridge._inflight)
+        assert track_b[5].locks.acquire(key, "run-other").owner == "run-other"
+    finally:
+        worker.gate.set()
+        worker.pool.shutdown(wait=True)
+
+
+def test_crashed_future_releases_lease_when_done(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-crash", plan)
+
+    class CrashWorker:
+        def submit(self, ctx):
+            future = Future()
+            future.set_exception(RuntimeError("worker crashed"))
+            return future
+
+    bridge.worker = CrashWorker()
+    result = bridge.execute_step(plan.steps[1], _ctx("run-crash", plan))
+    assert result["outcome_unknown"] is True
+    assert track_b[5].locks.holder(_host_key(track_b)) is None
+    assert not bridge._inflight
+
+
+def test_executor_reported_unknown_leaves_lease_to_ttl(track_b):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-unknown", plan)
+    assert bridge.execute_step(plan.steps[1], _ctx("run-unknown", plan))["success"] is True
+    real = bridge._results[("tenant-test", plan.issue_id, "run-unknown", 2)]
+    bridge.verify_step(2, run_id="run-unknown")
+    unknown = real.model_copy(update={"status": real.status.__class__("OUTCOME_UNKNOWN"),
+                                      "error_code": "OUTCOME_UNKNOWN"})
+
+    class UnknownWorker:
+        def submit(self, ctx):
+            future = Future()
+            future.set_result(unknown)
+            return future
+
+    bridge.worker = UnknownWorker()
+    result = bridge.execute_step(plan.steps[1], _ctx("run-unknown", plan))
+    assert result["outcome_unknown"] is True
+    key = _host_key(track_b)
+    assert track_b[5].locks.holder(key).owner == "run-unknown"
+    bridge.verify_step(2, run_id="run-unknown")
+    bridge.release_run("run-unknown")
+    assert track_b[5].locks.holder(key).owner == "run-unknown"  # Only the TTL frees it
+
+
+def test_unobservable_future_leaves_lease_to_ttl(track_b, caplog):
+    plan = _two_step_plan()
+    bridge = _bridge_for(track_b, "run-opaque", plan)
+
+    class OpaqueFuture:
+        def result(self, timeout):
+            raise TimeoutError()
+
+    class OpaqueWorker:
+        def submit(self, ctx):
+            return OpaqueFuture()
+
+    class BrokenCallbackFuture(Future):
+        def result(self, timeout=None):
+            raise TimeoutError()
+
+        def add_done_callback(self, fn):
+            raise RuntimeError("cannot watch")
+
+    bridge.worker = OpaqueWorker()
+    with caplog.at_level(logging.WARNING):
+        assert bridge.execute_step(plan.steps[1], _ctx("run-opaque", plan))["outcome_unknown"] is True
+    assert track_b[5].locks.holder(_host_key(track_b)).owner == "run-opaque"
+    assert "left to expire by TTL" in caplog.text
+
+    track_b[5].locks.release_all("run-opaque")
+    bridge.worker = type("W", (), {"submit": lambda self, ctx: BrokenCallbackFuture()})()
+    assert bridge.execute_step(plan.steps[1], _ctx("run-opaque", plan))["outcome_unknown"] is True
+    assert track_b[5].locks.holder(_host_key(track_b)).owner == "run-opaque"
+    assert "could not watch" in caplog.text
+
+
+def test_lease_release_failure_is_logged(track_b, monkeypatch, caplog):
+    plan = _missing_service_plan()
+    bridge = _bridge_for(track_b, "run-relfail", plan)
+    monkeypatch.setattr(bridge.locks, "release", lambda lease: (_ for _ in ()).throw(RuntimeError("store down")))
+    result = bridge.execute_step(plan.steps[0], _ctx("run-relfail", plan))
+    assert result["status"] == "FAILED"
+    assert "Failed to release lease" in caplog.text
