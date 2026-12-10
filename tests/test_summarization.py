@@ -9,12 +9,12 @@ def test_summarization_output_schema():
         actions_taken=["Action 1"],
         discovered_variables={"ip": "192.168.1.1"},
         recommendations="Recommend test",
-        customer_ticket_reply="Hello Semmozhi, we fixed your internet connection.",
-        internal_ticket_summary="SOP-NET-001 executed on host Prabanjan with exit code 0.",
+        customer_ticket_reply="Hello Jordan, we fixed your internet connection.",
+        internal_ticket_summary="SOP-NET-001 executed on host WKS-103 with exit code 0.",
         resolution_type="FULLY_RESOLVED"
     )
     assert out.resolution_type == "FULLY_RESOLVED"
-    assert "Semmozhi" in out.customer_ticket_reply
+    assert "Jordan" in out.customer_ticket_reply
     assert "SOP-NET-001" in out.internal_ticket_summary
     assert out.executive_summary == "Executive summary test"
     assert len(out.diagnostic_findings) == 2
@@ -25,7 +25,7 @@ def test_summarization_rich_fallback_generator():
         "intent": "Network Sop",
         "category": "network",
         "sop": {"sop_id": "SOP-NET-001"},
-        "entities": {"hostname": "Prabanjan"},
+        "entities": {"hostname": "WKS-103"},
         "workflow_status": "completed",
         "variables": {"ip_addr": "10.0.0.1"},
         "execution_results": {1: "ping success"},
@@ -44,7 +44,7 @@ def test_summarization_agent_node():
     state = {
         "intent": "Network Sop",
         "sop": {"sop_id": "SOP-NET-001"},
-        "entities": {"hostname": "Prabanjan", "employee_name": "Semmozhi"},
+        "entities": {"hostname": "WKS-103", "employee_name": "Jordan Lee"},
         "workflow_status": "completed",
         "execution_results": {1: "IPv4 Address: 192.168.1.15"},
         "audit_log": ["[Execution Result Step 1] Result: SUCCESS."]

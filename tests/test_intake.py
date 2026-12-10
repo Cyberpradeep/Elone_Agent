@@ -4,11 +4,11 @@ from okf_engine import parse_sops_catalog_index
 
 
 def test_asset_lookup_enrichment():
-    ticket_raw = "Hi, my email is chezhiantech@gmail.com. Internet issue on laptop."
-    entities = extract_and_lookup_asset(ticket_raw, {"email": "chezhiantech@gmail.com"})
-    assert entities.get("hostname") == "Prabanjan"
+    ticket_raw = "Hi, my email is jordan.lee@northwind.internal. Internet issue on laptop."
+    entities = extract_and_lookup_asset(ticket_raw, {"email": "jordan.lee@northwind.internal"})
+    assert entities.get("hostname") == "WKS-103"
     assert entities.get("emp_id") == "EL-003"
-    assert entities.get("username") == "prapa"
+    assert entities.get("username") == "svc_ops3"
 
 
 def test_sops_catalog_scanner():
@@ -20,10 +20,10 @@ def test_sops_catalog_scanner():
 def test_intake_agent_node_routing():
     initial_state = {
         "ticket_id": 999,
-        "customer_email": "chezhiantech@gmail.com",
+        "customer_email": "jordan.lee@northwind.internal",
         "category": "network",
-        "ticket_raw": "Network connection drops on laptop. Email chezhiantech@gmail.com",
-        "entities": {"email": "chezhiantech@gmail.com"},
+        "ticket_raw": "Network connection drops on laptop. Email jordan.lee@northwind.internal",
+        "entities": {"email": "jordan.lee@northwind.internal"},
         "workflow_status": "pending",
         "audit_log": []
     }
@@ -36,10 +36,10 @@ def test_intake_agent_node_routing():
 def test_unauthorized_application_escalation():
     initial_state = {
         "ticket_id": 1002,
-        "customer_email": "pradeepnaveen930@gmail.com",
+        "customer_email": "priya.nair@northwind.internal",
         "category": "software",
-        "ticket_raw": "Please unblock Torrent application (torrent.exe) for email pradeepnaveen930@gmail.com",
-        "entities": {"email": "pradeepnaveen930@gmail.com", "executable": "torrent.exe", "emp_id": "EL-002"},
+        "ticket_raw": "Please unblock Torrent application (torrent.exe) for email priya.nair@northwind.internal",
+        "entities": {"email": "priya.nair@northwind.internal", "executable": "torrent.exe", "emp_id": "EL-002"},
         "workflow_status": "pending",
         "audit_log": []
     }
@@ -52,10 +52,10 @@ def test_unauthorized_application_escalation():
 def test_authorized_application_pass():
     initial_state = {
         "ticket_id": 1003,
-        "customer_email": "pradeepnaveen930@gmail.com",
+        "customer_email": "priya.nair@northwind.internal",
         "category": "software",
-        "ticket_raw": "Please unblock VS Code application (Code.exe) for email pradeepnaveen930@gmail.com",
-        "entities": {"email": "pradeepnaveen930@gmail.com", "executable": "Code.exe", "emp_id": "EL-002"},
+        "ticket_raw": "Please unblock VS Code application (Code.exe) for email priya.nair@northwind.internal",
+        "entities": {"email": "priya.nair@northwind.internal", "executable": "Code.exe", "emp_id": "EL-002"},
         "workflow_status": "pending",
         "audit_log": []
     }
@@ -66,10 +66,10 @@ def test_authorized_application_pass():
 def test_tool_sop_account_unlock_triage():
     initial_state = {
         "ticket_id": 1004,
-        "customer_email": "pradeepnaveen930@gmail.com",
+        "customer_email": "priya.nair@northwind.internal",
         "category": "logins",
-        "ticket_raw": "My user account is locked. Please unlock my account for email pradeepnaveen930@gmail.com",
-        "entities": {"email": "pradeepnaveen930@gmail.com"},
+        "ticket_raw": "My user account is locked. Please unlock my account for email priya.nair@northwind.internal",
+        "entities": {"email": "priya.nair@northwind.internal"},
         "workflow_status": "pending",
         "audit_log": []
     }

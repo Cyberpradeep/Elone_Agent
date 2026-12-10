@@ -3,23 +3,36 @@ import csv
 import re
 
 
-ASSET_CSV_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "device_assests",
-    "Asset Management - Sheet1.csv"
-)
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ASSET_CSV_PATH = os.path.join(_BASE_DIR, "device_assests", "Asset Management - Sheet1.csv")
+LOCAL_ASSET_CSV_PATH = os.path.join(_BASE_DIR, "device_assests", "Asset Management.local.csv")
+ALLOWED_APPS_CSV_PATH = os.path.join(_BASE_DIR, "device_assests", "Allowed_Applications.csv")
+LOCAL_ALLOWED_APPS_CSV_PATH = os.path.join(_BASE_DIR, "device_assests", "Allowed_Applications.local.csv")
 
 
-ALLOWED_APPS_CSV_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "device_assests",
-    "Allowed_Applications.csv"
-)
+def _resolve_asset_csv(csv_path: str | None = None) -> str:
+    if csv_path:
+        return csv_path
+    env_override = os.environ.get("ELONE_ASSET_CSV", "").strip()
+    if env_override and os.path.exists(env_override):
+        return env_override
+    if not os.environ.get("PYTEST_CURRENT_TEST") and os.path.exists(LOCAL_ASSET_CSV_PATH):
+        return LOCAL_ASSET_CSV_PATH
+    return ASSET_CSV_PATH
+
+
+def _resolve_allowed_apps_csv() -> str:
+    env_override = os.environ.get("ELONE_ALLOWED_APPS_CSV", "").strip()
+    if env_override and os.path.exists(env_override):
+        return env_override
+    if not os.environ.get("PYTEST_CURRENT_TEST") and os.path.exists(LOCAL_ALLOWED_APPS_CSV_PATH):
+        return LOCAL_ALLOWED_APPS_CSV_PATH
+    return ALLOWED_APPS_CSV_PATH
 
 
 def list_all_assets(csv_path: str | None = None) -> list[dict]:
     """Load normalized device/employee rows from Asset Management CSV."""
-    path = csv_path or ASSET_CSV_PATH
+    path = _resolve_asset_csv(csv_path)
     if not path or not os.path.exists(path):
         return []
     rows: list[dict] = []
@@ -85,7 +98,8 @@ def lookup_credentials_for_host(hostname: str) -> tuple[str | None, str | None]:
 
 def is_application_allowed(emp_id: str, app_or_exe: str) -> bool:
     """Checks if an app or executable is approved in Allowed_Applications.csv for emp_id."""
-    if not emp_id or not app_or_exe or not os.path.exists(ALLOWED_APPS_CSV_PATH):
+    apps_csv = _resolve_allowed_apps_csv()
+    if not emp_id or not app_or_exe or not os.path.exists(apps_csv):
         return True  # Fallback to allowed if CSV is missing
 
     clean_emp = str(emp_id).strip().lower()
@@ -93,7 +107,7 @@ def is_application_allowed(emp_id: str, app_or_exe: str) -> bool:
     clean_target_no_ext = clean_target.rsplit(".", 1)[0] if "." in clean_target else clean_target
 
     try:
-        with open(ALLOWED_APPS_CSV_PATH, mode="r", encoding="utf-8-sig") as f:
+        with open(apps_csv, mode="r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             for row in reader:
                 clean_row = {k.strip(): (v.strip() if v else "") for k, v in row.items() if k and v}

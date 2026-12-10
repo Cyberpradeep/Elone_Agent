@@ -1780,10 +1780,10 @@
 
   // Mirrors main.py's SAMPLE_TICKET, so the CLI and UI exercise the same demo ticket.
   const SAMPLE_TICKET = {
-    customer_email: "pradeepnaveen930@gmail.com",
+    customer_email: "priya.nair@northwind.internal",
     user_id: "",
     category: "network",
-    ticket_raw: "Hi IT support team, my email is pradeepnaveen930@gmail.com. i am facing internet connection issue in my windows lap.",
+    ticket_raw: "Hi IT support team, my email is priya.nair@northwind.internal. i am facing internet connection issue in my windows lap.",
   };
 
   loadSampleBtn.addEventListener("click", () => {

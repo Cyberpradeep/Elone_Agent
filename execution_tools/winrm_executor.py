@@ -25,7 +25,7 @@ def resolve_remote_target(hostname: str) -> str:
     except Exception:
         pass
 
-    # 3. Fallback to mDNS (.local) for local network laptops (e.g. Prabanjan -> Prabanjan.local)
+    # 3. Fallback to mDNS (.local) for local network workstations (e.g. WKS-103 -> WKS-103.local)
     try:
         mdns_name = f"{hostname.rstrip('.')}.local"
         socket.gethostbyname(mdns_name)

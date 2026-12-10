@@ -49,8 +49,8 @@ def test_unified_planner_agent_node():
     state = {
         "intent": "Software Application Unblock Request",
         "category": "software",
-        "ticket_raw": "Please unblock VS Code application (Code.exe) for email chezhiantech@gmail.com",
-        "entities": {"email": "chezhiantech@gmail.com", "executable": "Code.exe", "hostname": "Prabanjan", "catalog_permission_approved": "true"},
+        "ticket_raw": "Please unblock VS Code application (Code.exe) for email jordan.lee@northwind.internal",
+        "entities": {"email": "jordan.lee@northwind.internal", "executable": "Code.exe", "hostname": "WKS-103", "catalog_permission_approved": "true"},
         "matched_file_path": "software/SOP-L1-APP-001.md",
         "sop_source": "okf_playbook",
         "audit_log": []

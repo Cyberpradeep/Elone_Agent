@@ -11,7 +11,7 @@ from agents.planner.prompts import PLANNER_DEEP_COT_SYSTEM_PROMPT
 class DeepCoTPlanResult(BaseModel):
     stage1_data_understanding: str = Field(
         default="Analyzed ticket context, host details, and SOP steps.",
-        description="Stage 1: Deep summary of all input data (Ticket, User, Host Prabanjan, Environment, SOP, Memory)."
+        description="Stage 1: Deep summary of all input data (Ticket, User, Host WKS-103, Environment, SOP, Memory)."
     )
     stage2_gap_delta_analysis: str = Field(
         default="Identified placeholders to bind and variables to link.",
@@ -34,7 +34,7 @@ class DeepCoTPlanResult(BaseModel):
         description="True if the plan passed all 5 CoT reasoning stages with 100% confidence."
     )
     bound_sop_id: str = Field(default="SOP-001", description="SOP ID being planned (e.g. SOP-NET-001)")
-    target_hostname: str = Field(default="target_machine", description="Target host (e.g. Prabanjan)")
+    target_hostname: str = Field(default="target_machine", description="Target host (e.g. WKS-103)")
     steps: list[dict[str, Any]] = Field(
         default_factory=list,
         description="The final 100% executable steps array ready for remote execution."
@@ -207,7 +207,7 @@ def synthesize_execution_plan_with_deep_cot(
     if "application_name" in effective_entities:
         effective_entities["app_name"] = effective_entities["application_name"]
 
-    # Python Placeholder Binding Pass (Guarantees {{entities.hostname}} -> Prabanjan)
+    # Python Placeholder Binding Pass (Guarantees {{entities.hostname}} -> WKS-103)
     resolved_steps = [
         resolve_step_placeholders(step, effective_entities, effective_entities)
         for step in generated_steps

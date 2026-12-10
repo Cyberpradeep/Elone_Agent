@@ -21,39 +21,39 @@ TENANT = "tenant-northwind"
 
 
 def test_asset_lookup_supports_employee_name_and_hostname():
-    by_name = lookup_asset_by_identifier("Pradeep")
+    by_name = lookup_asset_by_identifier("Priya Nair")
     assert by_name is not None
     assert by_name["emp_id"] == "EL-002"
-    assert by_name["hostname"] == "DESKTOP-O9HENH2"
+    assert by_name["hostname"] == "WKS-102"
 
-    by_host = lookup_asset_by_identifier("DESKTOP-O9HENH2")
+    by_host = lookup_asset_by_identifier("WKS-102")
     assert by_host is not None
-    assert by_host["employee_name"] == "Pradeep"
+    assert by_host["employee_name"] == "Priya Nair"
 
-    extracted = extract_and_lookup_asset("Please unblock Code.exe for Pradeep")
+    extracted = extract_and_lookup_asset("Please unblock Code.exe for Priya")
     assert extracted["emp_id"] == "EL-002"
-    assert extracted["hostname"] == "DESKTOP-O9HENH2"
+    assert extracted["hostname"] == "WKS-102"
 
 
 def test_pilot_and_asset_cmdb_loads_valid_csv_devices_and_skips_invalid():
     cmdb = pilot_and_asset_cmdb(TENANT)
     assert cmdb.lookup("PRN-SRV-01", TENANT) is not None
-    assert cmdb.lookup("DESKTOP-O9HENH2", TENANT) is not None
-    assert cmdb.lookup("DESKTOP-UI5FITD", TENANT) is not None
-    assert cmdb.lookup("Prabanjan", TENANT) is not None
+    assert cmdb.lookup("WKS-102", TENANT) is not None
+    assert cmdb.lookup("WKS-101", TENANT) is not None
+    assert cmdb.lookup("WKS-103", TENANT) is not None
     assert cmdb.lookup("target machine", TENANT) is None
 
 
 def test_intake_scrubs_password_when_employee_matched_by_name():
     hub = MockHubService(include_pilot_sops=True)
     res = intake_ticket(
-        raw_text="Print spooler stuck for Pradeep on PRN-SRV-01",
+        raw_text="Print spooler stuck for Priya on PRN-SRV-01",
         tenant_id=TENANT,
         issue_id="INC-5001",
         hub_client=hub,
     )
     assert "password" not in res.issue.entities
-    assert res.issue.entities["employee_name"] == "Pradeep"
+    assert res.issue.entities["employee_name"] == "Priya Nair"
     assert res.issue.entities["emp_id"] == "EL-002"
 
 
@@ -145,10 +145,18 @@ def test_shell_parsed_fields_and_ssh_dispatch():
     assert res.outcome == InvocationOutcomeEnum.SUCCESS and ssh_calls[0]["shell"] == "bash"
 
 
-def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():
+def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands(tmp_path, monkeypatch):
     kb_sops = Path(__file__).resolve().parents[2] / "knowledge_base" / "sops"
     if not kb_sops.exists():
         return
+
+    tmp_csv = tmp_path / "assets.csv"
+    tmp_csv.write_text(
+        "EMP_ID,EMP_NAME,EMP_MAIL,DV_ID,DV_OS,DV_IP,DV_USER,DV_PASS\n"
+        "EL-099,Jordan Local,jordan.local@northwind.internal,DV_EL_099,Windows 11,localhost,svc_local,\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ELONE_ASSET_CSV", str(tmp_csv))
 
     hub = MockHubService(include_pilot_sops=False)
     reg = BindingRegistry(register_defaults=False)
@@ -156,8 +164,6 @@ def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():
     registry, _ = build_mock_registry(hang_seconds=0.1)
     registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
 
-    # Use current COMPUTERNAME if it differs from DESKTOP-O9HENH2; here run real cmd on local host
-    comp = os.environ.get("COMPUTERNAME", "DESKTOP-O9HENH2")
     rt = EngineRuntime(
         hub_service=hub,
         registry=registry,
@@ -168,7 +174,7 @@ def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands():
     started = rt.start_run(
         issue_id="INC-5100",
         tenant_id=TENANT,
-        raw_text=f"SOP-L1-APP-001: Please check notepad.exe for Pradeep on {comp}",
+        raw_text="SOP-L1-APP-001: Please check notepad.exe for Jordan Local",
     )
     assert started.workflow_state == EngineStateEnum.AWAITING_APPROVAL
     rt.approve_and_resume(

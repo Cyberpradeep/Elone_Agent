@@ -48,7 +48,7 @@ def test_execution_result_agent_node():
         "last_executed_stdout": '{"status": "success", "unlocked": true, "user_id": "usr_99812"}',
         "last_executed_stderr": "",
         "last_executed_exit_code": 0,
-        "entities": {"email": "pradeepnaveen930@gmail.com"},
+        "entities": {"email": "priya.nair@northwind.internal"},
         "variables": {}
     }
 

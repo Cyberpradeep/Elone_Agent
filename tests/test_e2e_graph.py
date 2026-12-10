@@ -12,10 +12,10 @@ def test_end_to_end_graph_execution_flow():
 
     initial_state = {
         "ticket_id": 8801,
-        "customer_email": "pradeepnaveen930@gmail.com",
+        "customer_email": "priya.nair@northwind.internal",
         "category": "software",
-        "ticket_raw": "Please unblock VS Code application (Code.exe) for email pradeepnaveen930@gmail.com",
-        "entities": {"email": "pradeepnaveen930@gmail.com", "executable": "Code.exe"},
+        "ticket_raw": "Please unblock VS Code application (Code.exe) for email priya.nair@northwind.internal",
+        "entities": {"email": "priya.nair@northwind.internal", "executable": "Code.exe"},
         "workflow_status": "pending",
         "audit_log": []
     }
@@ -32,7 +32,7 @@ def test_end_to_end_graph_execution_flow():
     assert current_values.get("plan_valid") is True
     assert current_values.get("execution_plan") is not None
     assert len(current_values["execution_plan"].get("steps", [])) >= 1
-    assert current_values.get("entities", {}).get("hostname") == "DESKTOP-O9HENH2"
+    assert current_values.get("entities", {}).get("hostname") == "WKS-102"
 
     # Step 2: Simulate HITL Approval and mock remote execution to return clean output
     mock_run_result = {

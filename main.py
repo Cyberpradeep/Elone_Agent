@@ -11,10 +11,10 @@ from shared.tracing import setup_observability_tracing
 
 SAMPLE_TICKET = {
     "ticket_id": 1001,
-    "customer_email": "pradeepnaveen930@gmail.com",
+    "customer_email": "priya.nair@northwind.internal",
     "category": "software",
     "ticket_raw": "in my windows lap the notepad is unresponsive",
-    "entities": {"email": "pradeepnaveen930@gmail.com"},
+    "entities": {"email": "priya.nair@northwind.internal"},
 }
 
 

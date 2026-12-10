@@ -120,7 +120,7 @@ def test_real_kb_sops_end_to_end_if_present():
     assert len(done_hyb.step_results) == 7
     assert adapters["solandra"].resolved_tickets["INC-3103"].startswith("Identity verified")
     assert len(adapters["email"].sent_emails) == 1
-    assert adapters["email"].sent_emails[0]["to"] == "chezhian@elverve.com"
+    assert adapters["email"].sent_emails[0]["to"] == "alex.rivera@northwind.internal"
     assert rt.audit_store.verify_chain("INC-3102", TENANT)
     assert rt.audit_store.verify_chain("INC-3103", TENANT)
 

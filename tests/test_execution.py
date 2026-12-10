@@ -18,7 +18,7 @@ def test_communication_step_escalation_handling():
         },
         "current_step_index": 0,
         "workflow_status": "in_progress",
-        "entities": {"hostname": "Prabanjan", "email": "chezhiantech@gmail.com"},
+        "entities": {"hostname": "WKS-103", "email": "jordan.lee@northwind.internal"},
         "audit_log": []
     }
 
@@ -45,7 +45,7 @@ def test_tool_call_execution():
         },
         "current_step_index": 0,
         "workflow_status": "in_progress",
-        "entities": {"user_id": "usr_99812", "email": "pradeepnaveen930@gmail.com"},
+        "entities": {"user_id": "usr_99812", "email": "priya.nair@northwind.internal"},
         "audit_log": []
     }
 

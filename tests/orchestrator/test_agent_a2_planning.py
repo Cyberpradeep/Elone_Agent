@@ -43,10 +43,10 @@ def sample_issue():
         issue_id="INC-2041",
         tenant_id="tenant-northwind",
         source=IssueSourceEnum.MANUAL,
-        raw_text="The print spooler service is stopped on DESKTOP-O9HENH2.",
-        customer_email="pradeepnaveen930@gmail.com",
+        raw_text="The print spooler service is stopped on WKS-102.",
+        customer_email="priya.nair@northwind.internal",
         priority=IssuePriorityEnum.P3_MEDIUM,
-        entities={"hostname": "DESKTOP-O9HENH2", "emp_id": "EL-002"},
+        entities={"hostname": "WKS-102", "emp_id": "EL-002"},
     )
 
 
@@ -216,7 +216,7 @@ def test_deterministic_plan_creation_success(sample_issue, signed_spooler_sop):
     assert s1.step_number == 1
     assert s1.tool_name == "winrm_jea"
     assert s1.operation == "get_service"
-    assert s1.parameters == {"name": "Spooler", "target_host": "DESKTOP-O9HENH2"}
+    assert s1.parameters == {"name": "Spooler", "target_host": "WKS-102"}
     assert s1.risk_level == RiskLevelEnum.LEVEL_1_READONLY
     assert s1.requires_approval is False
 
@@ -224,7 +224,7 @@ def test_deterministic_plan_creation_success(sample_issue, signed_spooler_sop):
     s2 = plan.steps[1]
     assert s2.step_number == 2
     assert s2.operation == "restart_service"
-    assert s2.parameters == {"name": "Spooler", "target_host": "DESKTOP-O9HENH2"}
+    assert s2.parameters == {"name": "Spooler", "target_host": "WKS-102"}
     assert s2.risk_level == RiskLevelEnum.LEVEL_3_HIGH_MUTATION
     assert s2.requires_approval is True
 

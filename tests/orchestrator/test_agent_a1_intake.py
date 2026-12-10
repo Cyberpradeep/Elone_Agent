@@ -120,19 +120,19 @@ def test_sanitize_and_fence_text():
 
 def test_asset_lookup_integration_with_csv():
     """Verify that employee email extracts asset metadata and scrubs plaintext password."""
-    ticket_text = "Printer is broken for user pradeepnaveen930@gmail.com on desktop."
+    ticket_text = "Printer is broken for user priya.nair@northwind.internal on desktop."
     result = intake_ticket(
         raw_text=ticket_text,
         tenant_id="tenant-northwind",
         issue_id="INC-2041",
     )
     assert isinstance(result.issue, Issue)
-    assert result.issue.customer_email == "pradeepnaveen930@gmail.com"
+    assert result.issue.customer_email == "priya.nair@northwind.internal"
     entities = result.issue.entities
     assert entities.get("emp_id") == "EL-002"
-    assert entities.get("employee_name") == "Pradeep"
+    assert entities.get("employee_name") == "Priya Nair"
     assert entities.get("target_os") == "windows"
-    assert entities.get("hostname") == "DESKTOP-O9HENH2"
+    assert entities.get("hostname") == "WKS-102"
     # Ensure plaintext password from CSV is scrubbed out
     assert "password" not in entities
 
