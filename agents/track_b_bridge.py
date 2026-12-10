@@ -75,6 +75,8 @@ class RealExecutorBridge:
         self._steps: Dict[tuple[str, str, str, int], ExecutionStep] = {}
         self._plans: Dict[str, ExecutionPlan] = {}
         self._acquired_leases: Dict[str, list[Any]] = {}
+        # (run_id, resource_key) whose action may still be running after a timeout or crash.
+        self._inflight: set[tuple[str, str]] = set()
 
     def set_run_context(
         self,
@@ -184,6 +186,12 @@ class RealExecutorBridge:
             if lease is None:
                 if not discovery.resource_key:
                     return None, "LEASE_REQUIRED"
+                with self._lock:
+                    in_flight = (str(run_id), discovery.resource_key) in self._inflight
+                if in_flight:
+                    # Re-acquiring would extend the same lease, which the pending action's
+                    # done callback would then release under the new step.
+                    return None, "ACTION_IN_FLIGHT"
                 try:
                     acquired = self.locks.acquire_all([discovery.resource_key], owner=str(run_id), ttl_seconds=30)
                     lease = acquired[0] if acquired else None
@@ -243,12 +251,13 @@ class RealExecutorBridge:
                                        trace_id, started, outcome_unknown=False)
 
         real_result: Optional[StepExecutionResult] = None
+        future: Optional[Future] = None
         if self.worker is None:
             result_status = "BLOCKED"
             error_code = "EXECUTOR_UNAVAILABLE"
         else:
             try:
-                future: Future = self.worker.submit(ctx)
+                future = self.worker.submit(ctx)
                 timeout = min(float(step.timeout_seconds), self.timeout_seconds)
                 real_result = future.result(timeout=timeout)
                 if not isinstance(real_result, StepExecutionResult):
@@ -293,8 +302,7 @@ class RealExecutorBridge:
                 self._results[key] = real_result
                 self._steps[key] = step
 
-        # Caller-provided leases are never owned by the bridge; bridge-acquired leases are released.
-        # Bridge-acquired leases remain held until verify_step or release_run.
+        self._settle_step_lease(run_id, ctx.lease, future, real_result, kept_for_verify=success)
 
         return {
             "step_number": step.step_number,
@@ -330,6 +338,93 @@ class RealExecutorBridge:
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "trace_id": trace_id,
         }
+
+    def _take_bridge_lease(self, run_id: str, lease: Optional[Any]) -> bool:
+        """Remove lease from the run's bridge-owned list. False if the caller owns it."""
+        if lease is None:
+            return False
+        with self._lock:
+            owned = self._acquired_leases.get(run_id, [])
+            match = next((held for held in owned if held.lease_id == lease.lease_id), None)
+            if match is None:
+                return False
+            owned.remove(match)
+            if not owned:
+                self._acquired_leases.pop(run_id, None)
+        return True
+
+    def _release_lease(self, run_id: str, lease: Any) -> None:
+        try:
+            self.locks.release(lease)
+        except Exception:
+            logger.exception("Failed to release lease for run %s resource %s", run_id, lease.resource_key)
+
+    def _settle_step_lease(self, run_id: str, lease: Optional[Any], future: Optional[Future],
+                           real_result: Optional[StepExecutionResult], kept_for_verify: bool) -> None:
+        """Release a bridge-acquired lease as soon as it is safe, and no sooner.
+
+        A held lease is what stops another run from touching the same resource, so it
+        is released at once only when the action has definitely ended. While an
+        action may still be running, the lease stays held.
+        """
+        if kept_for_verify:
+            return  # Released by verify_step once verification is done
+        if not self._take_bridge_lease(run_id, lease):
+            return  # Caller-provided lease, or none: not the bridge's to release
+        if future is not None and real_result is None:
+            self._release_when_done(run_id, lease, future)
+        elif real_result is not None and real_result.status == StepStatusEnum.OUTCOME_UNKNOWN:
+            # The executor's own tool call may still be running where the bridge cannot see it end.
+            logger.warning("Run %s step outcome unknown; lease on %s left to expire by TTL",
+                           run_id, lease.resource_key)
+        else:
+            self._release_lease(run_id, lease)
+
+    def _release_when_done(self, run_id: str, lease: Any, future: Future) -> None:
+        """Hold the lease until the background action really finishes (timeout or crash)."""
+        add_done_callback = getattr(future, "add_done_callback", None)
+        if add_done_callback is None:
+            logger.warning("Run %s: cannot observe the pending action; lease on %s left to expire by TTL",
+                           run_id, lease.resource_key)
+            return
+        marker = (run_id, lease.resource_key)
+        with self._lock:
+            self._inflight.add(marker)
+
+        def _finished(_: Future) -> None:
+            try:
+                self._release_lease(run_id, lease)
+            finally:
+                with self._lock:
+                    self._inflight.discard(marker)
+
+        try:
+            add_done_callback(_finished)
+        except Exception:
+            logger.exception("Run %s: could not watch the pending action; lease on %s left to expire by TTL",
+                             run_id, lease.resource_key)
+
+    def _read_only_evidence_ids(self, step: ExecutionStep, result: StepExecutionResult) -> list[str]:
+        """Evidence ids that let a NOT_REQUIRED step pass, or [] if it must not pass.
+
+        The verifier also says NOT_REQUIRED for failed steps and for state-changing
+        operations it has no check for, so the bridge checks the registry itself.
+        """
+        if not result.succeeded or not result.evidence:
+            return []
+        registry = getattr(self.executor, "registry", None)
+        if registry is None:
+            return []
+        try:
+            operation = registry.get_spec(step.tool_name).get_operation(step.operation)
+        except ValueError:
+            return []  # Unknown tool or operation: treat as state-changing
+        except Exception:
+            logger.exception("Registry lookup failed for %s.%s", step.tool_name, step.operation)
+            return []
+        if not (operation and operation.read_only):
+            return []
+        return [item.evidence_id for item in result.evidence]
 
     def verify_step(self, step_number: int, expected: Optional[Dict[str, Any]] = None,
                     run_id: Optional[str] = None) -> Dict[str, Any]:
@@ -367,6 +462,7 @@ class RealExecutorBridge:
             self._audit(issue_id, tenant_id, selected_run_id, step_number,
                         AuditEventTypeEnum.STEP_VERIFIED,
                         {"trace_id": trace_id, "passed": False, "status": "NO_REAL_RESULT"})
+            self._release_acquired_leases_for_run(selected_run_id)
             return self._verification_result(step_number, False, "FAILED",
                                              "No real execution result exists for this run and step", {},
                                              trace_id, started)
@@ -374,6 +470,7 @@ class RealExecutorBridge:
         if not self._audit(result.issue_id, result.tenant_id, selected_run_id, step_number,
                            AuditEventTypeEnum.STEP_VERIFIED,
                            {"trace_id": trace_id, "phase": "before"}):
+            self._release_acquired_leases_for_run(selected_run_id)
             return self._verification_result(step_number, False, "INCONCLUSIVE",
                                              "Audit store unavailable; verification was not performed", {},
                                              trace_id, started)
@@ -392,11 +489,19 @@ class RealExecutorBridge:
             try:
                 effective_plan = plan
                 verified = self.verifier.verify(effective_plan, step, result)
-                real_status = verified.result.status.value if verified.result is not None else "NOT_REQUIRED"
-                evidence_ids = list(verified.result.evidence_ids) if verified.result is not None else []
+                if verified.result is not None:
+                    real_status = verified.result.status.value
+                    evidence_ids = list(verified.result.evidence_ids)
+                    message = verified.result.summary
+                    passed = real_status == "PASSED" and bool(evidence_ids)
+                else:
+                    real_status = "NOT_REQUIRED"
+                    evidence_ids = self._read_only_evidence_ids(step, result)
+                    passed = bool(evidence_ids)
+                    message = verified.reason if passed else (
+                        f"{verified.reason}; not accepted: only a successful read-only step "
+                        "with evidence passes without a check")
                 evidence = {"status": real_status, "evidence_ids": evidence_ids}
-                message = verified.result.summary if verified.result is not None else verified.reason
-                passed = real_status == "PASSED" and bool(evidence_ids)
 
                 if expected is not None:
                     observed = verified.result.observed_state if verified.result is not None else {}
