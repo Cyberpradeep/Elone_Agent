@@ -61,7 +61,10 @@ class ExecutionStep(BaseModel):
     operation: str = Field(..., min_length=2)
     parameters: Dict[str, Any] = Field(default_factory=dict)
     risk_level: RiskLevelEnum = RiskLevelEnum.LEVEL_1_READONLY
-    rollback_step: Optional[Dict[str, Any]] = None
+    rollback_step: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Signed-SOP compensation descriptor; currently supports only an operation on the same tool and parameters",
+    )
     timeout_seconds: int = Field(default=30, ge=1, le=300)
     requires_approval: bool = False
     step_type: str = Field(default="tool_call", max_length=32)

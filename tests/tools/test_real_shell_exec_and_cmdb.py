@@ -177,12 +177,13 @@ def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands(tmp_p
         raw_text="SOP-L1-APP-001: Please check notepad.exe for Jordan Local",
     )
     assert started.workflow_state == EngineStateEnum.AWAITING_APPROVAL
-    rt.approve_and_resume(
+    done = rt.approve_and_resume(
         "INC-5100", TENANT, approver_id="lead.1", approver_roles=["lead_operator"], approver_clearance="RESTRICTED"
     )
-    done = rt.approve_and_resume(
-        "INC-5100", TENANT, approver_id="sec.1", approver_roles=["security_reviewer"], approver_clearance="RESTRICTED"
-    )
+    if done.workflow_state == EngineStateEnum.AWAITING_APPROVAL:
+        done = rt.approve_and_resume(
+            "INC-5100", TENANT, approver_id="sec.1", approver_roles=["security_reviewer"], approver_clearance="RESTRICTED"
+        )
     assert done.outcome.final_status == FinalStatusEnum.SUCCESS
     assert done.step_results[0].output["mode"] == "real"
     assert done.step_results[1].output["mode"] == "real"

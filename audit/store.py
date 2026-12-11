@@ -16,7 +16,7 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
@@ -120,6 +120,13 @@ class SqliteAuditStore:
             (tenant_id, issue_id),
         )
         return [_row_to_event(row) for row in rows]
+
+    def issue_histories(self) -> List[Tuple[str, str, List[AuditEvent]]]:
+        """Return persisted issue histories for runtime recovery and console rehydration."""
+        keys = self.db.query(
+            "SELECT tenant_id, issue_id FROM audit_events GROUP BY tenant_id, issue_id ORDER BY tenant_id, issue_id"
+        )
+        return [(tenant_id, issue_id, self.events(tenant_id, issue_id)) for tenant_id, issue_id in keys]
 
     def head_hash(self, tenant_id: str, issue_id: str) -> Optional[str]:
         """Hash of the latest event; can be anchored externally to detect truncation."""

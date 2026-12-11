@@ -8,31 +8,35 @@ fail-closed runtime without modifying Track B internals.
 import logging, re, time, uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agents.a1_understanding.classifier import SafeLLMA1TriageClient
 from agents.a1_understanding.intake import IntakeResult, intake_ticket
+from agents.a4_policy.rules import get_operation_base_risk
 from agents.a2_planning.bindings import BindingRegistry
 from agents.a2_planning.planner import DeterministicPlanner
 from agents.a3_discovery.cmdb import Cmdb, synthetic_pilot_cmdb
 from agents.a3_discovery.discovery import ToolDiscovery
-from agents.a3_discovery.locks import InMemoryLockManager
+from agents.a3_discovery.locks import InMemoryLockManager, ResourceLockManager
 from agents.a4_policy.advisory import SafeLLMAdvisoryClient
 from agents.a4_policy.engine import PlanPolicyEvaluation, PolicyEngine
 from agents.a5_execution.executor import StepContext, StepExecutor
 from agents.a6_verification import RunSummarizer, RunSummary, StepVerifier, decide_final_status
 from approvals.engine import ApprovalManager
 from audit import AuditDatabase, EvidenceStore, ReportGenerator, RunReport, SqliteAuditStore, store_run_evidence
+from contracts.adapters import validate_adapter_input
 from cache import KnowledgeCache, PlanCache
 from contracts.approval import ApprovalRequest
 from agents.execution.conditions import evaluate_condition
-from contracts.audit import AuditEventTypeEnum
-from contracts.discovery import DiscoveryReport
+from contracts.audit import AuditEvent, AuditEventTypeEnum
+from contracts.canonical import compute_canonical_hash
+from contracts.discovery import DiscoveryReport, StepDiscovery
 from contracts.execution import StepExecutionResult, StepStatusEnum, compute_idempotency_key
 from contracts.issue import IssuePriorityEnum, IssueSourceEnum
-from contracts.plan import ExecutionPlan
+from contracts.plan import ExecutionPlan, ExecutionStep
 from contracts.policy import EnvironmentEnum, RiskLevelEnum
 from contracts.sop import SOPReference, SignedSOPPayload
+from contracts.tools import ToolContractError
 from contracts.state import EngineStateEnum
 from contracts.verification import FinalStatusEnum, RunOutcome, StepVerification
 from events.telemetry import TelemetryCollector, agent_span, get_tracer
@@ -149,6 +153,14 @@ class _RunContext:
     completed_steps: int = 0
 
 
+class RollbackActionError(ValueError):
+    """A signed-SOP rollback action failed safe preflight validation."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class EngineRuntime:
     """Single-process runtime connecting Track A governance with Track B execution and audit."""
 
@@ -156,7 +168,7 @@ class EngineRuntime:
         self, *,
         hub_service: Optional[MockHubService] = None, hub_client: Optional[Any] = None,
         registry: Optional[ToolRegistry] = None, cmdb: Optional[Cmdb] = None,
-        locks: Optional[InMemoryLockManager] = None, db: Optional[AuditDatabase] = None,
+        locks: Optional[ResourceLockManager] = None, db: Optional[AuditDatabase] = None,
         audit_store: Optional[SqliteAuditStore] = None, evidence_store: Optional[EvidenceStore] = None,
         issues: Optional[Any] = None, binding_registry: Optional[BindingRegistry] = None,
         approval_manager: Optional[ApprovalManager] = None, scorecard: Optional[Any] = None,
@@ -173,7 +185,7 @@ class EngineRuntime:
         self.hub_client = hub_client or _MockHubClientAdapter(self.mock_hub)
         self.registry = registry if registry is not None else build_mock_registry(hang_seconds=0.05)[0]
         self._explicit_cmdb, self._cmdb_cache = cmdb, {}
-        self.locks = locks or InMemoryLockManager()
+        self.locks = locks if locks is not None else InMemoryLockManager()
         self.db = db or AuditDatabase(":memory:")
         self.audit_store = audit_store or SqliteAuditStore(self.db)
         self.evidence_store = evidence_store or EvidenceStore(self.db)
@@ -213,6 +225,121 @@ class EngineRuntime:
         self.tracer = tracer or get_tracer()
         self.report_generator = ReportGenerator(self.audit_store, self.evidence_store)
         self._runs: Dict[Tuple[str, str], _RunContext] = {}
+        if self.audit_store.db.path != ":memory:":
+            self._recover_persisted_issues()
+
+    def _recover_persisted_issues(self) -> None:
+        """Rehydrate issue summaries and fail closed on runs interrupted by an engine restart."""
+        from api.console_services import IssueSummary
+
+        terminal_events = {AuditEventTypeEnum.RUN_COMPLETED, AuditEventTypeEnum.RUN_STOPPED}
+        final_states = {
+            FinalStatusEnum.SUCCESS.value: EngineStateEnum.COMPLETED.value,
+            FinalStatusEnum.FAILED.value: EngineStateEnum.NEEDS_HUMAN.value,
+            FinalStatusEnum.NEEDS_HUMAN_INTERVENTION.value: EngineStateEnum.NEEDS_HUMAN.value,
+            FinalStatusEnum.BLOCKED.value: EngineStateEnum.STOPPED_SECURITY_BLOCKED.value,
+            FinalStatusEnum.STOPPED.value: EngineStateEnum.STOPPED_KILL_SWITCH.value,
+        }
+
+        for tenant_id, issue_id, history in self.audit_store.issue_histories():
+            received_events = [e for e in history if e.event_type == AuditEventTypeEnum.ISSUE_RECEIVED]
+            if not received_events:
+                continue
+            received = received_events[-1]
+            current = [e for e in history if e.sequence_number >= received.sequence_number]
+            last = current[-1]
+            plan_event = next((e for e in reversed(current) if e.event_type == AuditEventTypeEnum.PLAN_GENERATED), None)
+            policy_event = next((e for e in reversed(current) if e.event_type == AuditEventTypeEnum.POLICY_EVALUATED), None)
+            raw_priority = received.payload.get("priority")
+            priority = raw_priority if isinstance(raw_priority, str) and raw_priority in {"P1", "P2", "P3", "P4"} else "P3"
+            steps_total = plan_event.payload.get("steps_total", 0) if plan_event else 0
+            if not isinstance(steps_total, int) or steps_total < 0:
+                steps_total = 0
+            finished_steps = {
+                e.payload.get("step_number")
+                for e in current
+                if e.event_type == AuditEventTypeEnum.STEP_FINISHED
+                and isinstance(e.payload.get("step_number"), int)
+            }
+            final_status = last.payload.get("final_status") if last.event_type in terminal_events else None
+
+            if last.event_type not in terminal_events:
+                final_status = FinalStatusEnum.NEEDS_HUMAN_INTERVENTION.value
+                reason = "Engine restarted before the run reached a terminal state; verify the target before retrying."
+                reasons = [reason]
+                next_action = "Review the audit trail and verify the target state before starting another run."
+                state = EngineStateEnum.NEEDS_HUMAN.value
+            else:
+                raw_reasons = last.payload.get("reasons", [])
+                reasons = [str(r) for r in raw_reasons] if isinstance(raw_reasons, list) else []
+                reason = str(last.payload.get("reason", ""))
+                if not reasons and reason:
+                    reasons = [reason]
+                next_action = last.payload.get("next_action")
+                state = final_states.get(final_status, EngineStateEnum.NEEDS_HUMAN.value)
+
+            self.issues.upsert(IssueSummary(
+                issue_id=issue_id,
+                tenant_id=tenant_id,
+                title=issue_id,
+                priority=priority,
+                sop_id=plan_event.payload.get("sop_id") if plan_event else None,
+                mode=policy_event.payload.get("effective_mode") if policy_event else None,
+                state=state,
+                steps_total=steps_total,
+                steps_done=len(finished_steps),
+                final_status=final_status,
+                next_action=next_action,
+                reasons=reasons,
+            ))
+
+            if last.event_type in terminal_events:
+                continue
+
+            open_steps: Dict[int, AuditEvent] = {}
+            for event in current:
+                if event.event_type == AuditEventTypeEnum.STEP_STARTED:
+                    number = event.payload.get("step_number")
+                    if isinstance(number, int):
+                        open_steps[number] = event
+                elif event.event_type == AuditEventTypeEnum.STEP_FINISHED:
+                    number = event.payload.get("step_number")
+                    if isinstance(number, int):
+                        open_steps.pop(number, None)
+
+            for step_number, started in sorted(open_steps.items()):
+                attempts = [
+                    event for event in current
+                    if event.event_type == AuditEventTypeEnum.TOOL_INVOKED
+                    and event.payload.get("step_number") == step_number
+                    and event.payload.get("phase") == "intent"
+                ]
+                step_status = StepStatusEnum.OUTCOME_UNKNOWN if attempts else StepStatusEnum.STOPPED
+                self._audit(AuditEventTypeEnum.STEP_FINISHED, issue_id, tenant_id, "engine_runtime", {
+                    "run_id": started.payload.get("run_id"),
+                    "step_number": step_number,
+                    "tool": started.payload.get("tool"),
+                    "operation": started.payload.get("operation"),
+                    "status": step_status.value,
+                    "error_code": "ENGINE_RESTARTED" if attempts else "ENGINE_RESTARTED_BEFORE_TOOL_CALL",
+                    "message": (
+                        "Engine restarted while the tool call was in flight; verify target state before retrying."
+                        if attempts else "Engine restarted before the tool call was issued."
+                    ),
+                    "attempts": len(attempts),
+                    "retries": max(0, len(attempts) - 1),
+                    "duration_ms": 0,
+                })
+
+            self._audit(AuditEventTypeEnum.RUN_STOPPED, issue_id, tenant_id, "engine_runtime", {
+                "final_status": FinalStatusEnum.NEEDS_HUMAN_INTERVENTION.value,
+                "reasons": reasons,
+                "next_action": next_action,
+                "steps_executed": len(finished_steps),
+                "steps_total": steps_total,
+                "plan_hash": plan_event.payload.get("plan_hash") if plan_event else None,
+                "recovered_after_restart": True,
+            })
 
     def _cmdb_for(self, tenant_id: str) -> Cmdb:
         if self._explicit_cmdb is not None:
@@ -296,6 +423,179 @@ class EngineRuntime:
             results=list(ctx.step_results), verifications=list(ctx.verifications), sop_id=ctx.sop.sop.sop_id,
             duration_ms=duration_ms, **kw,
         )
+
+    def _build_rollback_plan(
+        self,
+        ctx: _RunContext,
+        step: ExecutionStep,
+        original_discovery: StepDiscovery,
+    ) -> Tuple[ExecutionPlan, ExecutionStep, StepDiscovery]:
+        action = step.rollback_step
+        if not isinstance(action, dict) or set(action) != {"operation"}:
+            raise RollbackActionError(
+                "ROLLBACK_SPEC_INVALID",
+                "Signed SOP rollback_step must contain only an operation name.",
+            )
+        operation = action.get("operation")
+        if not isinstance(operation, str) or not operation:
+            raise RollbackActionError("ROLLBACK_SPEC_INVALID", "Signed SOP rollback operation is missing.")
+
+        try:
+            tool_spec = self.registry.get_spec(step.tool_name)
+            original_spec = tool_spec.require_operation(step.operation)
+            rollback_spec = tool_spec.require_operation(operation)
+        except ToolContractError as exc:
+            raise RollbackActionError("ROLLBACK_OPERATION_UNREGISTERED", "Rollback operation is not registered.") from exc
+
+        if operation == step.operation or rollback_spec.read_only:
+            raise RollbackActionError(
+                "ROLLBACK_OPERATION_INVALID",
+                "Rollback must be a different, state-changing operation on the original tool.",
+            )
+        original_risk = max(original_spec.base_risk, get_operation_base_risk(step.tool_name, step.operation))
+        rollback_risk = max(rollback_spec.base_risk, get_operation_base_risk(step.tool_name, operation))
+        if rollback_risk > original_risk or rollback_risk > step.risk_level:
+            raise RollbackActionError(
+                "ROLLBACK_RISK_EXCEEDS_ORIGINAL",
+                "Rollback risk exceeds the approved original step risk.",
+            )
+
+        rollback_step = ExecutionStep(
+            step_number=step.step_number,
+            title=f"Rollback: {step.title}",
+            tool_name=step.tool_name,
+            operation=operation,
+            parameters=dict(step.parameters),
+            risk_level=rollback_risk,
+            timeout_seconds=rollback_spec.timeout_seconds or step.timeout_seconds,
+            step_type="rollback",
+        )
+        try:
+            validate_adapter_input(rollback_step.tool_name, rollback_step.operation, rollback_step.parameters)
+        except (ToolContractError, ValidationError) as exc:
+            raise RollbackActionError(
+                "ROLLBACK_PARAMETERS_INVALID",
+                "Rollback parameters do not satisfy the registered typed input schema.",
+            ) from exc
+
+        rollback_plan = ExecutionPlan.create(ctx.issue_id, ctx.sop.sop, [rollback_step])
+        rollback_discovery = self._discovery_for(ctx.tenant_id).discover_step(rollback_step, ctx.tenant_id)
+        if not rollback_discovery.ready:
+            raise RollbackActionError(
+                "ROLLBACK_DISCOVERY_BLOCKED",
+                f"Rollback discovery blocked the action: {', '.join(rollback_discovery.blocked_reasons)}",
+            )
+        if (rollback_discovery.resource_key != original_discovery.resource_key
+                or rollback_discovery.target_environment != original_discovery.target_environment):
+            raise RollbackActionError(
+                "ROLLBACK_RESOURCE_MISMATCH",
+                "Rollback must target the same discovered resource and environment as the original step.",
+            )
+        return rollback_plan, rollback_step, rollback_discovery
+
+    def _attempt_rollback(
+        self,
+        ctx: _RunContext,
+        step: ExecutionStep,
+        original_discovery: StepDiscovery,
+        leases: Dict[Optional[str], Any],
+        original_result: StepExecutionResult,
+    ) -> StepExecutionResult:
+        if (step.rollback_step is None
+                or original_result.status not in {StepStatusEnum.FAILED, StepStatusEnum.OUTCOME_UNKNOWN}
+                or not any(invocation.side_effect_possible for invocation in original_result.invocations)):
+            return original_result
+
+        try:
+            rollback_plan, rollback_step, rollback_discovery = self._build_rollback_plan(
+                ctx, step, original_discovery,
+            )
+        except RollbackActionError as exc:
+            self._audit(AuditEventTypeEnum.TOOL_INVOKED, ctx.issue_id, ctx.tenant_id, "engine_runtime", {
+                "phase": "rollback_rejected",
+                "is_rollback": True,
+                "step_number": step.step_number,
+                "original_error_code": original_result.error_code,
+                "rollback_error_code": exc.code,
+                "reason": str(exc),
+            })
+            return original_result.model_copy(update={
+                "status": StepStatusEnum.OUTCOME_UNKNOWN,
+                "error_code": "ROLLBACK_UNAVAILABLE",
+                "message": f"Original step failed ({original_result.error_code or original_result.status.value}); "
+                           f"rollback was not executed: {exc.code}.",
+            })
+
+        self._audit(AuditEventTypeEnum.TOOL_INVOKED, ctx.issue_id, ctx.tenant_id, "engine_runtime", {
+            "phase": "rollback_start",
+            "is_rollback": True,
+            "step_number": step.step_number,
+            "rollback_operation": rollback_step.operation,
+            "original_error_code": original_result.error_code,
+        })
+        rollback_plan_hash = compute_canonical_hash({
+            "approved_plan_hash": ctx.plan.plan_hash,
+            "step_number": step.step_number,
+            "rollback_action": step.rollback_step,
+        })
+        rollback_result = self.executor.execute_step(StepContext(
+            issue_id=ctx.issue_id,
+            tenant_id=ctx.tenant_id,
+            plan_hash=rollback_plan_hash,
+            run_id=ctx.run_id,
+            step=rollback_step,
+            discovery=rollback_discovery,
+            lease=leases.get(rollback_discovery.resource_key),
+            is_rollback=True,
+        ))
+        validation = self.output_validator.validate_step(
+            step=rollback_step,
+            result=rollback_result,
+            remaining_steps=[],
+            entities=ctx.entities,
+            variables=ctx.variables,
+        )
+        rollback_verification = None
+        if rollback_result.succeeded:
+            rollback_verification = self.verifier.verify(
+                rollback_plan, rollback_step, rollback_result, is_rollback=True,
+            )
+            store_run_evidence(self.evidence_store, [], [rollback_verification])
+
+        verified = bool(rollback_verification and rollback_verification.verified)
+        rollback_succeeded = rollback_result.succeeded and validation.step_ok and verified
+        self._audit(AuditEventTypeEnum.TOOL_INVOKED, ctx.issue_id, ctx.tenant_id, "engine_runtime", {
+            "phase": "rollback_summary",
+            "is_rollback": True,
+            "step_number": step.step_number,
+            "rollback_operation": rollback_step.operation,
+            "rollback_status": rollback_result.status.value,
+            "rollback_error_code": rollback_result.error_code,
+            "validation_passed": validation.step_ok,
+            "verification_status": (
+                rollback_verification.result.status.value
+                if rollback_verification and rollback_verification.result else "NOT_VERIFIED"
+            ),
+            "original_error_code": original_result.error_code,
+        })
+        if rollback_succeeded:
+            return original_result.model_copy(update={
+                "status": StepStatusEnum.FAILED,
+                "error_code": "ROLLED_BACK",
+                "message": f"Original step failed ({original_result.error_code or original_result.status.value}); "
+                           f"rollback {rollback_step.operation} completed and was independently verified.",
+            })
+
+        rollback_error = (
+            rollback_result.error_code
+            or ("ROLLBACK_VALIDATION_FAILED" if not validation.step_ok else "ROLLBACK_UNVERIFIED")
+        )
+        return original_result.model_copy(update={
+            "status": StepStatusEnum.OUTCOME_UNKNOWN,
+            "error_code": "ROLLBACK_FAILED",
+            "message": f"Original step failed ({original_result.error_code or original_result.status.value}); "
+                       f"rollback {rollback_step.operation} did not complete safely ({rollback_error}).",
+        })
 
     def _abort_pre_plan(self, run_id: str, issue_id: str, tenant_id: str, mode: ExecutionModeEnum, reason: str, state: EngineStateEnum) -> EngineRunResult:
         return self._finalize(run_id=run_id, issue_id=issue_id, tenant_id=tenant_id, effective_mode=mode, environment=EnvironmentEnum.DEV, plan=None, blocked_reason=reason, override_state=state)
@@ -597,6 +897,7 @@ class EngineRuntime:
                         issue_id=ctx.issue_id, tenant_id=ctx.tenant_id, plan_hash=ctx.plan.plan_hash,
                         run_id=ctx.run_id, step=runtime_step, discovery=step_disc, lease=leases.get(step_disc.resource_key),
                     ))
+                    res = self._attempt_rollback(ctx, runtime_step, step_disc, leases, res)
                     if res.error_code:
                         exec_span.set_error(res.error_code)
 

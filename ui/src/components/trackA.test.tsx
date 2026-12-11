@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Api } from "../api/client";
 import type { ExecutionPlan, PlanApprovalsData, RunReport, ScorecardsData } from "../api/types";
@@ -189,6 +189,30 @@ describe("Track A components", () => {
     expect(api.requestHuman).toHaveBeenCalledWith("INC-2041");
     expect(api.resetRun).toHaveBeenCalledWith("INC-2041");
     expect(screen.getByRole("button", { name: "Disengage Kill Switch" })).toBeInTheDocument();
+  });
+
+  it("preserves a newly typed issue id and description when the previous submit resolves", async () => {
+    const onRefresh = vi.fn();
+    let resolveStart: ((value: unknown) => void) | undefined;
+    const api = {
+      startRun: vi.fn(() => new Promise<unknown>((resolve) => { resolveStart = resolve; })),
+    } as unknown as Api;
+
+    render(<RunControls api={api} issueId="INC-2041" currentMode="SUPERVISED" onRefresh={onRefresh} />);
+
+    fireEvent.change(screen.getByLabelText("New issue ID"), { target: { value: "INC-2042" } });
+    fireEvent.change(screen.getByLabelText("Custom ticket description"), { target: { value: "First ticket" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit Ticket" }));
+    await waitFor(() => expect(api.startRun).toHaveBeenCalledWith("INC-2042", "First ticket", "SUPERVISED"));
+
+    // The user starts the next ticket while the first submit is still in flight.
+    fireEvent.change(screen.getByLabelText("New issue ID"), { target: { value: "INC-2099" } });
+    fireEvent.change(screen.getByLabelText("Custom ticket description"), { target: { value: "Second ticket" } });
+
+    await act(async () => { resolveStart?.({}); });
+
+    expect(screen.getByLabelText("New issue ID")).toHaveValue("INC-2099");
+    expect(screen.getByLabelText("Custom ticket description")).toHaveValue("Second ticket");
   });
 
   it("disables invalid RunControls dock buttons based on issue state", () => {

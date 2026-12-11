@@ -57,10 +57,14 @@ class StepVerifier:
 
     # --- helpers ---
 
-    def _audit(self, result: StepExecutionResult, event_type: AuditEventTypeEnum, payload: Dict[str, Any]) -> bool:
+    def _audit(self, result: StepExecutionResult, event_type: AuditEventTypeEnum, payload: Dict[str, Any],
+               *, is_rollback: bool = False) -> bool:
         try:
+            event_payload = {"step_number": result.step_number, **payload}
+            if is_rollback:
+                event_payload["is_rollback"] = True
             self.audit.record(event_type, result.issue_id, result.tenant_id, ACTOR,
-                              {"step_number": result.step_number, **payload})
+                              event_payload)
             return True
         except Exception:
             logger.exception("Audit write failed while verifying %s step %s", result.issue_id, result.step_number)
@@ -78,30 +82,31 @@ class StepVerifier:
 
     # --- public ---
 
-    def verify(self, plan: ExecutionPlan, step: ExecutionStep, result: StepExecutionResult) -> StepVerification:
+    def verify(self, plan: ExecutionPlan, step: ExecutionStep, result: StepExecutionResult,
+               *, is_rollback: bool = False) -> StepVerification:
         if result.status == StepStatusEnum.SKIPPED_CONDITION:
             return self._not_required(step, "Step skipped by execute_if precondition; no change to verify")
         if not result.succeeded:
             return self._not_required(step, f"Step ended {result.status.value}; there is no change to verify")
-        if self._is_read_only(step):
+        if not is_rollback and self._is_read_only(step):
             return self._not_required(step, "Read-only step; its own result is the evidence")
         reason = self.no_verification.get((step.tool_name, step.operation))
-        if reason:
+        if reason and not is_rollback:
             return self._not_required(step, reason)
 
         for check in self.checks.get((step.tool_name, step.operation), []):
             params = check.params(step, result, plan)
             if params is not None:
-                return self._run_check(step, result, check, params)
+                return self._run_check(step, result, check, params, is_rollback=is_rollback)
 
         verification = self._result(
             result, VerificationStatusEnum.INCONCLUSIVE, VerificationMethodEnum.INDEPENDENT_READ, {}, {}, [],
             f"No independent check is available for {step.tool_name}.{step.operation}", None,
         )
-        return self._finish(step, result, verification, [])
+        return self._finish(step, result, verification, [], is_rollback=is_rollback)
 
     def _run_check(self, step: ExecutionStep, result: StepExecutionResult, check: VerificationCheck,
-                   params: Dict[str, Any]) -> StepVerification:
+                   params: Dict[str, Any], *, is_rollback: bool = False) -> StepVerification:
         evidence: List[Evidence] = []
         observed: Dict[str, Any] = {}
         status: Optional[VerificationStatusEnum] = None
@@ -114,7 +119,7 @@ class StepVerifier:
             if not self._audit(result, AuditEventTypeEnum.TOOL_INVOKED, {
                 "phase": "verification_read", "tool": check.read_tool, "operation": check.read_operation,
                 "observation": index + 1,
-            }):
+            }, is_rollback=is_rollback):
                 status, summary = VerificationStatusEnum.INCONCLUSIVE, "Audit store unavailable; read not performed"
                 break
 
@@ -163,7 +168,7 @@ class StepVerifier:
         expected = check.expected if status != VerificationStatusEnum.INCONCLUSIVE else {}
         verification = self._result(result, status, check.method, expected, observed,
                                     [e.evidence_id for e in evidence], summary, check)
-        return self._finish(step, result, verification, evidence)
+        return self._finish(step, result, verification, evidence, is_rollback=is_rollback)
 
     def _result(self, result: StepExecutionResult, status: VerificationStatusEnum, method: VerificationMethodEnum,
                 expected: Dict[str, Any], observed: Dict[str, Any], evidence_ids: List[str], summary: str,
@@ -185,9 +190,16 @@ class StepVerifier:
         )
 
     def _finish(self, step: ExecutionStep, result: StepExecutionResult, verification: VerificationResult,
-                evidence: List[Evidence]) -> StepVerification:
-        if not self._audit(result, AuditEventTypeEnum.STEP_VERIFIED, {"verification": verification.model_dump(mode="json")}):
+                evidence: List[Evidence], *, is_rollback: bool = False) -> StepVerification:
+        if not self._audit(result, AuditEventTypeEnum.STEP_VERIFIED,
+                           {"verification": verification.model_dump(mode="json")}, is_rollback=is_rollback):
             logger.critical("STEP_VERIFIED for %s step %s could not be audited", result.issue_id, step.step_number)
+            if is_rollback:
+                verification = verification.model_copy(update={
+                    "status": VerificationStatusEnum.INCONCLUSIVE,
+                    "expected_state": {},
+                    "summary": "Rollback verification could not be audited; verification is inconclusive.",
+                })
         return StepVerification(
             step_number=step.step_number,
             required=True,

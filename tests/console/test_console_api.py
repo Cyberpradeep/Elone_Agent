@@ -157,6 +157,64 @@ def test_issue_board_records_outcome():
                                                                       ["STEP_2_FAILED:RETRIES_EXHAUSTED"])
 
 
+def test_recovered_run_report_preserves_human_intervention_status(tmp_path, monkeypatch):
+    from api.routes_controls import configure_engine_runtime
+    from orchestrator.runtime import EngineRuntime
+
+    db = AuditDatabase(str(tmp_path / "recovery.sqlite"))
+    audit = SqliteAuditStore(db)
+    audit.record(AuditEventTypeEnum.ISSUE_RECEIVED, "INC-9012", TENANT, "a1_intake", {"priority": "P2"})
+    audit.record(AuditEventTypeEnum.PLAN_GENERATED, "INC-9012", TENANT, "a2_planner", {
+        "sop_id": "SOP-WIN-014", "steps_total": 2,
+    })
+    audit.record(AuditEventTypeEnum.STEP_STARTED, "INC-9012", TENANT, "a5_executor", {
+        "run_id": "interrupted-run", "step_number": 1, "tool": "winrm_jea", "operation": "restart_service",
+    })
+    audit.record(AuditEventTypeEnum.TOOL_INVOKED, "INC-9012", TENANT, "a5_executor", {
+        "run_id": "interrupted-run", "step_number": 1, "phase": "intent",
+    })
+    audit.record(AuditEventTypeEnum.STEP_FINISHED, "INC-9012", TENANT, "a5_executor", {
+        "run_id": "interrupted-run", "step_number": 1, "status": "OUTCOME_UNKNOWN",
+    })
+    audit.record(AuditEventTypeEnum.STEP_STARTED, "INC-9012", TENANT, "a5_executor", {
+        "run_id": "interrupted-run", "step_number": 1, "is_rollback": True,
+        "tool": "winrm_jea", "operation": "start_service",
+    })
+    audit.record(AuditEventTypeEnum.STEP_FINISHED, "INC-9012", TENANT, "a5_executor", {
+        "run_id": "interrupted-run", "step_number": 1, "is_rollback": True, "status": "SUCCEEDED",
+    })
+    audit.record(AuditEventTypeEnum.STEP_VERIFIED, "INC-9012", TENANT, "a6_verifier", {
+        "step_number": 1, "is_rollback": True, "verification": {"status": "PASSED"},
+    })
+    registry, _ = build_mock_registry()
+    runtime = EngineRuntime(db=db, audit_store=audit, registry=registry, issues=IssueBoard())
+    report_outcomes = []
+    build_report = runtime.report_generator.build
+
+    def capture_report_outcome(*args, **kwargs):
+        report_outcomes.append(args[0])
+        return build_report(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.report_generator, "build", capture_report_outcome)
+    configure_console_services(ConsoleServices(registry, audit, EvidenceStore(db), TelemetryCollector(), runtime.issues))
+    configure_engine_runtime(runtime)
+
+    try:
+        response = TestClient(create_api_app()).get("/api/v1/reports/INC-9012", headers=_auth())
+        assert response.status_code == 200
+        report = response.json()
+        assert report["final_status"] == FinalStatusEnum.NEEDS_HUMAN_INTERVENTION.value
+        assert report["escalate"] is True
+        assert report["audit_chain_valid"] is True
+        assert report["reasons"]
+        assert report_outcomes[-1].steps_succeeded == 0
+        assert report_outcomes[-1].steps_verified == 0
+    finally:
+        configure_engine_runtime(None)
+        configure_console_services(None)
+        db.close()
+
+
 def test_write_tokens_file_updates_target(tmp_path):
     from scripts.run_full_console import _write_tokens_file
 

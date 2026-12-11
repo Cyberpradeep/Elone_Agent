@@ -128,8 +128,11 @@ export function RunControls({
                 onTrackRun?.(targetId);
                 await api.startRun(targetId, text, mode);
                 onSelectIssue?.(targetId);
-                setNewText("");
-                setNewId(nextIssueId(targetId));
+                // Only clear/advance fields the user has not edited while the
+                // request was in flight; otherwise a slow submit can overwrite
+                // the next ticket's ID or description.
+                setNewText((current) => (current === text ? "" : current));
+                setNewId((current) => (current === targetId ? nextIssueId(targetId) : current));
               });
             }}
           >

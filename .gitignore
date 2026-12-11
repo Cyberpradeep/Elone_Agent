@@ -74,8 +74,13 @@ ehthumbs.db
 .phoenix/
 phoenix.db
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+data/
 
 # -----------------------------------------------------------------------------
 # Microsoft Office Lock & Temporary Files (Word/Excel/PowerPoint)

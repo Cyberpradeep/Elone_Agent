@@ -36,20 +36,23 @@ def _make_md_runtime(md_dir: Path, *, include_pilot_sops: bool = False):
 
 
 def _approve_both(rt: EngineRuntime, issue_id: str) -> object:
-    rt.approve_and_resume(
+    """Submit the second approval only when policy still requires one."""
+    result = rt.approve_and_resume(
         issue_id,
         TENANT,
         approver_id="lead.1",
         approver_roles=["lead_operator"],
         approver_clearance="RESTRICTED",
     )
-    return rt.approve_and_resume(
-        issue_id,
-        TENANT,
-        approver_id="sec.1",
-        approver_roles=["security_reviewer"],
-        approver_clearance="RESTRICTED",
-    )
+    if result.workflow_state == EngineStateEnum.AWAITING_APPROVAL:
+        result = rt.approve_and_resume(
+            issue_id,
+            TENANT,
+            approver_id="sec.1",
+            approver_roles=["security_reviewer"],
+            approver_clearance="RESTRICTED",
+        )
+    return result
 
 
 def test_real_kb_sops_end_to_end_if_present():

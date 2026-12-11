@@ -17,12 +17,24 @@ PostgreSQL) must replace it before running more than one worker.
 import threading
 import uuid
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Protocol
 
 from contracts.discovery import ResourceLease
 
 DEFAULT_TTL_SECONDS = 120
 MAX_TTL_SECONDS = 600
+
+
+class ResourceLockManager(Protocol):
+    """Lease interface shared by in-memory and durable lock managers."""
+
+    def acquire_all(
+        self, resource_keys: Iterable[str], owner: str, ttl_seconds: int = DEFAULT_TTL_SECONDS
+    ) -> List[ResourceLease]: ...
+
+    def validate(self, lease: ResourceLease) -> None: ...
+
+    def release_all(self, owner: str) -> int: ...
 
 
 class LockError(Exception):

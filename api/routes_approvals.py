@@ -173,11 +173,19 @@ async def reject_execution_plan(
         )
 
     req = _get_or_create_request(plan, entry["requester_id"], issue_id=issue_id, tenant_id=entry["tenant_id"])
-    record = GLOBAL_APPROVAL_MANAGER.reject_request(
-        request_id=req.request_id,
-        rejecter_id=current_user.user_id,
-        reason=body.reason,
-    )
+    try:
+        record = GLOBAL_APPROVAL_MANAGER.reject_request(
+            request_id=req.request_id,
+            rejecter_id=current_user.user_id,
+            reason=body.reason,
+        )
+    except ApprovalExpiredError:
+        raise HTTPException(
+            status_code=410,
+            detail=f"APPROVAL_EXPIRED: Approval request '{req.request_id}' has expired (60m TTL)",
+        )
+    except ApprovalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     _record_approval_audit(issue_id, entry["tenant_id"], "APPROVAL_REJECTED", current_user.user_id, {
         "request_id": req.request_id, "reason": body.reason,
     }, reject_state=True)

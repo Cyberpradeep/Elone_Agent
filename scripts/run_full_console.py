@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from agents.a1_understanding.classifier import build_live_a1_classifier  # noqa: E402
 from agents.a2_planning.bindings import BindingRegistry, compute_binding_hash  # noqa: E402
 from agents.a3_discovery.cmdb import pilot_and_asset_cmdb  # noqa: E402
+from agents.a3_discovery.locks_sqlite import SqliteLockManager  # noqa: E402
 from api import (  # noqa: E402
     GLOBAL_APPROVAL_MANAGER,
     configure_engine_runtime,
@@ -69,6 +70,17 @@ def _resolve_default_samples(*, real_shell: bool) -> dict[str, str]:
         elif comp_name:
             samples["hostname"] = comp_name
     return samples
+
+
+def _build_resource_locks(repo_root: str) -> SqliteLockManager:
+    db_path = _runtime_db_path("ELONE_LOCK_DB_PATH", os.path.join(repo_root, "data", "resource_locks.sqlite"))
+    return SqliteLockManager(db_path=db_path, create=True)
+
+
+def _runtime_db_path(env_name: str, default_path: str) -> str:
+    db_path = os.environ.get(env_name) or default_path
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    return db_path
 
 
 def _build_md_seed_issues(
@@ -134,7 +146,9 @@ def main() -> None:
     args = parser.parse_args()
     load_dotenv()
 
-    db = AuditDatabase(":memory:")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    audit_db_path = _runtime_db_path("ELONE_AUDIT_DB_PATH", os.path.join(repo_root, "data", "engine_audit.sqlite"))
+    db = AuditDatabase(audit_db_path)
     audit, evidence, issues = SqliteAuditStore(db), EvidenceStore(db), IssueBoard()
     registry, _ = build_mock_registry(hang_seconds=0.1)
     real_shell = not args.mock_shell
@@ -146,7 +160,7 @@ def main() -> None:
     )
     cmdb = pilot_and_asset_cmdb(TENANT)
     bindings = _pilot_bindings()
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    locks = _build_resource_locks(repo_root)
     default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
     telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService(include_pilot_sops=not args.md_only)
     md_loaded_ids: list[str] = []
@@ -168,8 +182,13 @@ def main() -> None:
         "bounded-llm + deterministic" if (not disable_llm and output_validator.provider) else "deterministic-only",
     )
 
+    if not args.no_seed:
+        seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids, real_shell=real_shell)
+        for iid, title, prio, sop_id in seed_rows:
+            issues.upsert(IssueSummary(issue_id=iid, tenant_id=TENANT, title=title, priority=prio, sop_id=sop_id, mode="SUPERVISED", state="RECEIVED"))
+
     rt = EngineRuntime(
-        hub_service=hub, registry=registry, cmdb=cmdb, db=db, audit_store=audit, evidence_store=evidence,
+        hub_service=hub, registry=registry, cmdb=cmdb, locks=locks, db=db, audit_store=audit, evidence_store=evidence,
         issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
@@ -177,10 +196,6 @@ def main() -> None:
         telemetry=telemetry,
         call_timeout_seconds=None if real_shell else 1.0,
     )
-    if not args.no_seed:
-        seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids, real_shell=real_shell)
-        for iid, title, prio, sop_id in seed_rows:
-            issues.upsert(IssueSummary(issue_id=iid, tenant_id=TENANT, title=title, priority=prio, sop_id=sop_id, mode="SUPERVISED", state="RECEIVED"))
 
     configure_console_services(ConsoleServices(registry, audit, evidence, telemetry, issues))
     configure_engine_runtime(rt)

@@ -10,6 +10,7 @@ from agents.a3_discovery.locks import (
     InMemoryLockManager,
     LockConflictError,
     LockError,
+    ResourceLockManager,
     StaleLeaseError,
 )
 
@@ -23,5 +24,6 @@ __all__ = [
     "InMemoryLockManager",
     "LockConflictError",
     "LockError",
+    "ResourceLockManager",
     "StaleLeaseError",
 ]

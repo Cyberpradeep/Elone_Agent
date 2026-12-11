@@ -41,7 +41,7 @@ from contracts.execution import (
 )
 from contracts.plan import ExecutionStep
 from contracts.tools import OperationSpec
-from agents.a3_discovery.locks import InMemoryLockManager, StaleLeaseError
+from agents.a3_discovery.locks import ResourceLockManager, StaleLeaseError
 from agents.a5_execution.audit_sink import AuditSink
 from agents.a5_execution.freeze import ChangeFreezeCalendar
 from agents.a5_execution.probes import DEFAULT_PROBES, StateProbe
@@ -89,6 +89,7 @@ class StepContext:
     step: ExecutionStep
     discovery: StepDiscovery
     lease: Optional[ResourceLease] = None
+    is_rollback: bool = False
 
 
 class _Run:
@@ -114,7 +115,7 @@ class StepExecutor:
     def __init__(
         self,
         registry: ToolRegistry,
-        locks: InMemoryLockManager,
+        locks: ResourceLockManager,
         audit: AuditSink,
         broker: Optional[CredentialBroker] = None,
         freeze: Optional[ChangeFreezeCalendar] = None,
@@ -153,8 +154,11 @@ class StepExecutor:
 
     def _audit(self, ctx: StepContext, event_type: AuditEventTypeEnum, payload: Dict[str, Any]) -> bool:
         try:
+            event_payload = {"run_id": ctx.run_id, "step_number": ctx.step.step_number, **payload}
+            if ctx.is_rollback:
+                event_payload["is_rollback"] = True
             self.audit.record(event_type, ctx.issue_id, ctx.tenant_id, ACTOR,
-                              {"run_id": ctx.run_id, "step_number": ctx.step.step_number, **payload})
+                              event_payload)
             return True
         except Exception:
             logger.exception("Audit write failed for %s step %s", ctx.issue_id, ctx.step.step_number)
@@ -286,6 +290,12 @@ class StepExecutor:
             "evidence_ids": [e.evidence_id for e in run.evidence],
         }):
             logger.critical("STEP_FINISHED for %s step %s could not be audited", ctx.issue_id, ctx.step.step_number)
+            if ctx.is_rollback:
+                return result.model_copy(update={
+                    "status": StepStatusEnum.OUTCOME_UNKNOWN,
+                    "error_code": "AUDIT_UNAVAILABLE",
+                    "message": "Rollback may have run, but its final result could not be audited.",
+                })
         return result
 
     def _refusal_status(self, run: _Run) -> StepStatusEnum:

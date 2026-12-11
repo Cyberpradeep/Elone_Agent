@@ -173,6 +173,21 @@ class ApprovalManager:
             request = self._requests[request_id]
             record = self._records[request_id]
 
+            # 0. Terminal states are final. In particular, an APPROVED request
+            # must not be downgraded to EXPIRED just because time has passed.
+            if record.status == ApprovalStatusEnum.APPROVED:
+                raise ApprovalError(
+                    f"APPROVAL_ALREADY_APPROVED: Approval request '{request_id}' is already approved"
+                )
+            if record.status == ApprovalStatusEnum.REJECTED:
+                raise ApprovalError(
+                    f"APPROVAL_ALREADY_REJECTED: Approval request '{request_id}' was rejected and cannot be approved"
+                )
+            if record.status == ApprovalStatusEnum.INVALIDATED:
+                raise ApprovalError(
+                    f"APPROVAL_INVALIDATED: Approval request '{request_id}' is invalidated and cannot be approved"
+                )
+
             # 1. 60-Minute TTL Expiry Check (Edge Case 30)
             if now > request.expires_at or record.status == ApprovalStatusEnum.EXPIRED:
                 self._records[request_id] = ApprovalRecord(
@@ -242,6 +257,24 @@ class ApprovalManager:
         with self._lock:
             if request_id not in self._requests:
                 raise ApprovalNotFoundError(f"Approval request '{request_id}' not found")
+
+            current = self._records[request_id]
+            if current.status == ApprovalStatusEnum.APPROVED:
+                raise ApprovalError(
+                    f"APPROVAL_ALREADY_APPROVED: Approval request '{request_id}' is already approved and cannot be rejected"
+                )
+            if current.status == ApprovalStatusEnum.REJECTED:
+                raise ApprovalError(
+                    f"APPROVAL_ALREADY_REJECTED: Approval request '{request_id}' is already rejected"
+                )
+            if current.status == ApprovalStatusEnum.INVALIDATED:
+                raise ApprovalError(
+                    f"APPROVAL_INVALIDATED: Approval request '{request_id}' is invalidated and cannot be rejected"
+                )
+            if current.status == ApprovalStatusEnum.EXPIRED:
+                raise ApprovalExpiredError(
+                    f"Approval request '{request_id}' expired before it could be rejected"
+                )
 
             record = ApprovalRecord(
                 request_id=request_id,

@@ -11,8 +11,10 @@ Design choices, and why:
   only ever go up, including across restarts.
 - acquire_all takes every key in one transaction: on any conflict or error the
   transaction rolls back and nothing stays locked, with no compensating release.
-- A connection is opened per call and always closed, so no SQLite lock and no
-  connection state outlives a call or is shared between threads or runs.
+- Each thread keeps one connection and commits before returning, so the write
+  lock does not outlive a call and connections are never shared across threads.
+  Opening a new file handle on every acquire was slow enough to miss the
+  100-cycle budget on Windows.
 - Every call is bounded: the busy timeout limits waiting for another writer and
   a progress-handler deadline interrupts a statement that runs too long.
 - Fail closed: a missing database, missing schema, locked database or bad row
@@ -27,6 +29,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -129,6 +132,7 @@ class SqliteLockManager:
         self._timeout = _resolve_timeout(timeout_seconds)
         self._clock = clock
         self._max_ttl = max_ttl_seconds
+        self._local = threading.local()
         if create:
             initialize_lock_db(str(self._path))
         elif not self._path.is_file():
@@ -138,11 +142,35 @@ class SqliteLockManager:
 
     # -- connection handling -------------------------------------------------
 
+    def close(self) -> None:
+        """Drop this thread's connection so the file can be removed or reopened."""
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if conn is None:
+            return
+        try:
+            conn.close()
+        except sqlite3.Error:
+            logger.exception("Lock database connection close failed")
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            return
+
     def _connect(self) -> sqlite3.Connection:
-        """Open the existing database read-write; mode=rw never creates a missing file."""
+        """Reuse this thread's connection. mode=rw never creates a missing file."""
+        if not self._path.is_file():
+            self.close()
+            raise sqlite3.OperationalError("unable to open database file")
+        cached = getattr(self._local, "conn", None)
+        if cached is not None:
+            return cached
         uri = f"{self._path.resolve().as_uri()}?mode=rw"
         conn = sqlite3.connect(uri, uri=True, timeout=self._timeout, isolation_level=None)
         conn.execute("PRAGMA synchronous=FULL")  # A lost commit could let a token go backwards
+        self._local.conn = conn
         return conn
 
     @contextmanager
@@ -161,13 +189,20 @@ class SqliteLockManager:
             conn.execute("COMMIT")
         except sqlite3.Error as exc:
             self._rollback(conn)
+            self.close()
             logger.error("Lock database operation failed: %s", type(exc).__name__)
             raise LockStoreError(f"Lock database operation failed: {type(exc).__name__}: {exc}") from exc
         except BaseException:
             self._rollback(conn)
+            self.close()
             raise
         finally:
-            conn.close()
+            live = getattr(self._local, "conn", None)
+            if live is not None:
+                try:
+                    live.set_progress_handler(None, 0)
+                except sqlite3.Error:
+                    self.close()
 
     @staticmethod
     def _rollback(conn: sqlite3.Connection) -> None:

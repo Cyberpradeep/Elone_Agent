@@ -25,7 +25,7 @@ from contracts.discovery import (
 )
 from contracts.plan import ExecutionPlan, ExecutionStep
 from agents.a3_discovery.cmdb import Cmdb
-from agents.a3_discovery.locks import DEFAULT_TTL_SECONDS, InMemoryLockManager
+from agents.a3_discovery.locks import DEFAULT_TTL_SECONDS, ResourceLockManager
 from tools.registry.registry import ToolAccessStatusEnum, ToolRegistry
 
 # Which parameter holds the host a step acts on. Tools not listed act on SaaS systems with no CMDB target.
@@ -83,7 +83,7 @@ def resource_key_for(tenant_id: str, step: ExecutionStep, host: Optional[str]) -
 class ToolDiscovery:
     """Checks tools, targets and lockable resources for a plan."""
 
-    def __init__(self, registry: ToolRegistry, cmdb: Cmdb, locks: InMemoryLockManager):
+    def __init__(self, registry: ToolRegistry, cmdb: Cmdb, locks: ResourceLockManager):
         self.registry = registry
         self.cmdb = cmdb
         self.locks = locks

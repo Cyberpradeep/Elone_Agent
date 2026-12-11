@@ -190,3 +190,62 @@ def test_operator_rejection(level3_plan):
     assert rec.status == ApprovalStatusEnum.REJECTED
     assert rec.rejection_reason == "Maintenance window expired"
     assert manager.is_execution_authorized(level3_plan.plan_hash) is False
+
+
+def test_rejected_request_cannot_later_be_approved(level3_plan):
+    """REJECTED is terminal: a later approval must not resurrect the request."""
+    manager = ApprovalManager()
+    req = manager.create_request(level3_plan, requester_id="requester_bob@northwind.com")
+    manager.reject_request(req.request_id, rejecter_id="duty_manager@northwind.com", reason="Denied")
+
+    with pytest.raises(ApprovalError, match="APPROVAL_ALREADY_REJECTED"):
+        manager.submit_approval(req.request_id, approver_id="operator_alice@northwind.com")
+
+    assert manager.get_record(req.request_id).status == ApprovalStatusEnum.REJECTED
+    assert manager.is_execution_authorized(level3_plan.plan_hash) is False
+
+
+def test_approved_request_cannot_be_rejected(level3_plan):
+    """APPROVED is terminal: a rejection must not overwrite the authorization."""
+    manager = ApprovalManager()
+    req = manager.create_request(level3_plan, requester_id="requester_bob@northwind.com")
+    manager.submit_approval(req.request_id, approver_id="operator_alice@northwind.com")
+
+    with pytest.raises(ApprovalError, match="APPROVAL_ALREADY_APPROVED"):
+        manager.reject_request(req.request_id, rejecter_id="duty_manager@northwind.com", reason="Changed mind")
+
+    assert manager.get_record(req.request_id).status == ApprovalStatusEnum.APPROVED
+    assert manager.is_execution_authorized(level3_plan.plan_hash) is True
+
+
+def test_approved_request_does_not_downgrade_to_expired(level3_plan):
+    """An approval granted before the TTL must remain APPROVED after the TTL passes."""
+    manager = ApprovalManager()
+    req = manager.create_request(level3_plan, requester_id="requester_bob@northwind.com")
+    manager.submit_approval(req.request_id, approver_id="operator_alice@northwind.com")
+
+    with pytest.raises(ApprovalError, match="APPROVAL_ALREADY_APPROVED"):
+        manager.submit_approval(
+            req.request_id,
+            approver_id="operator_bob@northwind.com",
+            current_time=req.expires_at + timedelta(minutes=1),
+        )
+
+    assert manager.get_record(req.request_id).status == ApprovalStatusEnum.APPROVED
+    assert manager.is_execution_authorized(level3_plan.plan_hash) is True
+
+
+def test_invalidated_request_cannot_be_approved_or_rejected(level3_plan):
+    """INVALIDATED is terminal for both approval and rejection paths."""
+    from approvals.invalidation import invalidate_requests_for_plan
+
+    manager = ApprovalManager()
+    req = manager.create_request(level3_plan, requester_id="requester_bob@northwind.com")
+    invalidate_requests_for_plan(manager, level3_plan.plan_hash, reason="Target state drifted")
+
+    with pytest.raises(ApprovalError, match="APPROVAL_INVALIDATED"):
+        manager.submit_approval(req.request_id, approver_id="operator_alice@northwind.com")
+    with pytest.raises(ApprovalError, match="APPROVAL_INVALIDATED"):
+        manager.reject_request(req.request_id, rejecter_id="duty_manager@northwind.com", reason="Denied")
+
+    assert manager.get_record(req.request_id).status == ApprovalStatusEnum.INVALIDATED
