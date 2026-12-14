@@ -3,13 +3,16 @@
 Interacts with the Central SOP Governance Hub, enforcing:
 - Bearer token authentication via OAuth2TokenManager (15m TTL, proactive 3m renewal).
 - Mutual TLS (mTLS) certificate verification support.
-- Cryptographic Ed25519 signature validation on all retrieved SOP payloads.
+- Cryptographic Ed25519 signature validation on all retrieved SOP payloads, using ONLY the
+  pinned Hub key (ELONE_HUB_PUBLIC_KEY) and key id (ELONE_HUB_KEY_ID). A key sent inside a
+  Hub response is ignored: a fake Hub could otherwise sign with its own key.
 - Fail-closed status checks before step execution (Rule 5 & Edge Case 4).
 - Strict multi-tenant isolation via tenant context headers.
 """
 
 from datetime import datetime
 import json
+import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
@@ -124,12 +127,15 @@ class HubClient:
         transport: Optional[TransportCallable] = None,
         timeout: float = 10.0,
         audit_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
+        hub_key_id: Optional[str] = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.token_manager = token_manager or OAuth2TokenManager()
         self.client_cert = client_cert
         self.ca_cert = ca_cert
-        self.hub_public_key = hub_public_key
+        # Pinned trust anchor: explicit arguments, else the environment. Never the response.
+        self.hub_public_key = (hub_public_key or os.environ.get("ELONE_HUB_PUBLIC_KEY", "")).strip() or None
+        self.hub_key_id = (hub_key_id or os.environ.get("ELONE_HUB_KEY_ID", "")).strip() or None
         if transport is not None:
             self._transport = transport
         elif client_cert is not None or ca_cert is not None:
@@ -160,8 +166,6 @@ class HubClient:
         }
         if tenant_id:
             headers["X-Tenant-ID"] = tenant_id
-        if self.client_cert:
-            headers["X-Client-Cert-Thumbprint"] = "mtls_verified"
         return headers
 
     def _dispatch(
@@ -191,19 +195,31 @@ class HubClient:
         self,
         sop_id: str,
         tenant_id: str,
-        public_key_hex: Optional[str] = None,
         requester_clearance: Optional[int] = None,
     ) -> SignedSOPPayload:
-        """Fetch signed SOP by ID, validating tenant, clearance, secret scan, and Ed25519 signature."""
+        """Fetch signed SOP by ID, validating tenant, clearance, secret scan, and Ed25519 signature.
+
+        The signature is checked only against the pinned key; any key in the response is ignored.
+        """
+        if not self.hub_public_key or not self.hub_key_id:
+            raise CryptographicVerificationError(
+                "HUB_KEY_NOT_CONFIGURED: set ELONE_HUB_PUBLIC_KEY and ELONE_HUB_KEY_ID; refusing to trust any SOP"
+            )
         data = self._dispatch("GET", f"/api/v1/sops/{sop_id}", tenant_id=tenant_id)
 
         body_json = data.get("body_json") if "body_json" in data else data.get("payload")
         sig = data.get("ed25519_signature") or data.get("signature")
-        pubkey = public_key_hex or data.get("public_key") or self.hub_public_key
+        pubkey = self.hub_public_key
 
-        if not sig or not pubkey or body_json is None:
+        if not sig or body_json is None:
             raise CryptographicVerificationError(
-                f"Hub response for SOP '{sop_id}' missing signature, public_key, or body_json"
+                f"Hub response for SOP '{sop_id}' missing signature or body_json"
+            )
+        response_key_id = data.get("key_id")
+        if response_key_id != self.hub_key_id:
+            raise CryptographicVerificationError(
+                f"HUB_KEY_ID_MISMATCH: SOP '{sop_id}' was signed with key id {response_key_id!r}, "
+                f"expected the pinned key id {self.hub_key_id!r}"
             )
 
         # Verify hash match if provided
@@ -227,7 +243,7 @@ class HubClient:
             "body_json": body_json,
             "canonical_sha256": canonical_sha256,
             "ed25519_signature": sig,
-            "key_id": data.get("key_id", "hub-key-1"),
+            "key_id": self.hub_key_id,
             "status": data.get("status", "PUBLISHED"),
         }
         if "signed_at" in data:

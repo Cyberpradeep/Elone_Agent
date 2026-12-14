@@ -3,6 +3,8 @@
 Provides versioned, authenticated endpoints for plan inspection and approval governance.
 """
 
+import os
+
 from fastapi import APIRouter, FastAPI
 from api.auth import AuthenticatedUser, create_access_token, get_current_user
 from api.routes_plans import GLOBAL_PLAN_REGISTRY, router as plans_router
@@ -13,6 +15,9 @@ from api.routes_controls import configure_engine_runtime, router as controls_rou
 from api.routes_autonomy import clear_pending_promotions, router as autonomy_router
 from api.routes_reports import router as reports_router
 from api.routes_webhooks import configure_webhook_receiver, router as webhooks_router
+from shared.environment import StartupFlags, assert_startup_safe, hub_public_key_configured
+
+_DEMO_TOKENS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tokens.txt")
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(plans_router)
@@ -26,7 +31,14 @@ api_v1_router.include_router(webhooks_router)
 
 
 def create_api_app() -> FastAPI:
-    """Create a standalone FastAPI test application mounting versioned API routes."""
+    """Create a standalone FastAPI test application mounting versioned API routes.
+
+    In uat/prod this refuses to build the app without a pinned Hub key or with a demo tokens.txt.
+    """
+    assert_startup_safe(StartupFlags(
+        demo_tokens=os.path.exists(_DEMO_TOKENS_FILE),
+        hub_public_key_configured=hub_public_key_configured(),
+    ))
     app = FastAPI(title="SOP Execution Engine API", version="1.0.0")
     app.include_router(api_v1_router)
     return app

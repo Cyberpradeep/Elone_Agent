@@ -1,8 +1,12 @@
-"""Tests for real Asset CSV CMDB loading, employee name lookup, and RealShellExec."""
+"""Tests for real Asset CSV CMDB loading, employee name lookup, and RealShellExec.
 
-import os
+RealShellExec is exercised through fake transports only: no test starts PowerShell,
+cmd, SSH or WinRM (tests/conftest.py enforces this for the whole suite).
+"""
+
 from pathlib import Path
-from unittest.mock import patch
+
+import pytest
 
 from agents.a1_understanding.intake import intake_ticket
 from agents.a2_planning.bindings import BindingRegistry
@@ -57,25 +61,30 @@ def test_intake_scrubs_password_when_employee_matched_by_name():
     assert res.issue.entities["emp_id"] == "EL-002"
 
 
-def test_real_shell_exec_runs_real_local_command_and_blocks_injections():
+def _fake_runner(calls, *, exit_code=0, stdout="ok", stderr=""):
+    def run(**kwargs):
+        calls.append(kwargs)
+        return {"exit_code": exit_code, "stdout": stdout, "stderr": stderr}
+    return run
+
+
+def test_real_shell_exec_runs_allowlisted_command_via_transport_and_blocks_injections():
+    calls = []
     registry, _ = build_mock_registry(hang_seconds=0.1)
-    registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
+    registry.register_adapter(RealShellExec(winrm_runner=_fake_runner(calls, stdout="WKS-101")),
+                              granted_scopes={"shell.read", "shell.execute"})
 
     ok = registry.invoke(
         "shell_exec",
         "run_readonly",
-        {
-            "target_host": "localhost",
-            "command_template": "echo REAL_SHELL_OK",
-            "shell": "cmd" if os.name == "nt" else "sh",
-            "resolved_params": {},
-        },
+        {"target_host": "localhost", "command_template": "hostname", "shell": "powershell", "resolved_params": {}},
         timeout_seconds=15.0,
     )
     assert ok.outcome == InvocationOutcomeEnum.SUCCESS
     assert ok.output["mode"] == "real"
     assert ok.output["exit_code"] == 0
-    assert "REAL_SHELL_OK" in ok.output["stdout"]
+    assert "WKS-101" in ok.output["stdout"]
+    assert calls[0]["command"] == "hostname"
 
     blocked = registry.invoke(
         "shell_exec",
@@ -90,6 +99,7 @@ def test_real_shell_exec_runs_real_local_command_and_blocks_injections():
     )
     assert blocked.outcome == InvocationOutcomeEnum.FAILED
     assert blocked.error_code == "UNSAFE_COMMAND_PARAMETER"
+    assert len(calls) == 1  # The blocked command never reached the transport
 
 
 def test_real_shell_exec_mutating_failure_and_transport_error():
@@ -104,7 +114,7 @@ def test_real_shell_exec_mutating_failure_and_transport_error():
         "run_mutating",
         {
             "target_host": "localhost",
-            "command_template": "gpupdate /force",
+            "command_template": "Get-Service -Name Spooler",
             "shell": "powershell",
             "resolved_params": {},
         },
@@ -145,24 +155,34 @@ def test_shell_parsed_fields_and_ssh_dispatch():
     assert res.outcome == InvocationOutcomeEnum.SUCCESS and ssh_calls[0]["shell"] == "bash"
 
 
-def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands(tmp_path, monkeypatch):
+def test_real_kb_app_unblock_for_employee_name_runs_readonly_commands_via_fake_transport(tmp_path, monkeypatch):
     kb_sops = Path(__file__).resolve().parents[2] / "knowledge_base" / "sops"
-    if not kb_sops.exists():
-        return
+    if not kb_sops.exists() or not any(kb_sops.rglob("*.md")):
+        pytest.skip("Gitignored knowledge_base/sops playbooks are not present in this checkout")
 
     tmp_csv = tmp_path / "assets.csv"
     tmp_csv.write_text(
-        "EMP_ID,EMP_NAME,EMP_MAIL,DV_ID,DV_OS,DV_IP,DV_USER,DV_PASS\n"
-        "EL-099,Jordan Local,jordan.local@northwind.internal,DV_EL_099,Windows 11,localhost,svc_local,\n",
+        "EMP_ID,EMP_NAME,EMP_MAIL,DV_ID,DV_OS,DV_IP,DV_USER\n"
+        "EL-099,Jordan Local,jordan.local@northwind.internal,DV_EL_099,Windows 11,localhost,svc_local\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("ELONE_ASSET_CSV", str(tmp_csv))
 
     hub = MockHubService(include_pilot_sops=False)
     reg = BindingRegistry(register_defaults=False)
-    hub.load_markdown_directory(str(kb_sops), tenant_id=TENANT, binding_registry=reg)
+    hub.load_markdown_directory(str(kb_sops), tenant_id=TENANT, binding_registry=reg,
+                                process_owner_approver="owner.dev@example.test",
+                                security_reviewer_approver="reviewer.dev@example.test")
+    calls = []
+
+    def fake_transport(**kwargs):
+        calls.append(kwargs["command"])
+        if "tasklist" in kwargs["command"].lower():
+            return {"exit_code": 0, "stdout": "INFO: No tasks are running which match the specified criteria.", "stderr": ""}
+        return {"exit_code": 1, "stdout": "", "stderr": "ERROR: The system was unable to find the specified registry key or value."}
+
     registry, _ = build_mock_registry(hang_seconds=0.1)
-    registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
+    registry.register_adapter(RealShellExec(winrm_runner=fake_transport), granted_scopes={"shell.read", "shell.execute"})
 
     rt = EngineRuntime(
         hub_service=hub,
@@ -187,3 +207,4 @@ def test_real_kb_app_unblock_for_employee_name_runs_real_readonly_commands(tmp_p
     assert done.outcome.final_status == FinalStatusEnum.SUCCESS
     assert done.step_results[0].output["mode"] == "real"
     assert done.step_results[1].output["mode"] == "real"
+    assert calls and all("reg delete" not in c.lower() for c in calls)

@@ -32,7 +32,8 @@ VALID_CALLS = {
     },
     ("shell_exec", "run_mutating"): {
         "target_host": "PRN-SRV-01",
-        "command_template": 'Restart-Service -Name "{{entities.service_name}}" -Force',
+        # shell_exec runs only allowlisted read-only commands; state changes use typed adapters.
+        "command_template": 'Get-Service -Name "{{entities.service_name}}"',
         "shell": "powershell",
         "resolved_params": {"service_name": "Spooler"},
     },

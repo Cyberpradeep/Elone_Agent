@@ -4,11 +4,17 @@ Enforces:
 - Edge Case 27: Unapproved step-to-tool binding halts planning with security error.
 - Two-Person Approval Rule: process_owner_approver != security_reviewer_approver.
 - Cryptographic binding hash verification via RFC 8785 canonical JSON.
+- Dev-only bindings (markdown-loaded SOPs and the built-in pilot fixtures, whose approvers
+  are not real Hub approvals) are refused outside ELONE_ENV=dev.
 """
 
-from typing import Dict, List, Optional, Tuple
+import logging
+from typing import Dict, List, Optional, Set, Tuple
 from contracts.canonical import compute_canonical_hash, to_canonical_json
 from contracts.plan import ParameterBinding, ParameterSourceEnum, StepBinding
+from shared.environment import current_env, is_dev
+
+logger = logging.getLogger(__name__)
 
 
 class UnapprovedStepBindingError(Exception):
@@ -46,18 +52,39 @@ class BindingRegistry:
     def __init__(self, register_defaults: bool = True):
         # Key: (sop_id, sop_version, step_number)
         self._bindings: Dict[Tuple[str, str, int], StepBinding] = {}
+        self._dev_only: Set[Tuple[str, str, int]] = set()
         if register_defaults:
-            self._register_pilot_bindings()
+            if is_dev():
+                self._register_pilot_bindings()
+            else:
+                logger.warning("Pilot fixture bindings are dev-only; not registered in ELONE_ENV=%s",
+                               current_env().value)
 
-    def register(self, binding: StepBinding) -> None:
-        """Register an approved step binding, strictly validating two-person governance."""
+    def register(self, binding: StepBinding, *, dev_only: bool = False) -> None:
+        """Register an approved step binding, strictly validating two-person governance.
+
+        dev_only marks a binding whose approvals did not come from the Hub (markdown files,
+        pilot fixtures); such a binding is refused outside dev.
+        """
+        if dev_only and not is_dev():
+            raise UnapprovedStepBindingError(
+                f"Dev-only binding for {binding.sop_id} step {binding.step_number} is refused in "
+                f"ELONE_ENV={current_env().value}"
+            )
         self.verify_binding_approval_or_raise(binding)
         key = (binding.sop_id, binding.sop_version, binding.step_number)
         self._bindings[key] = binding
+        if dev_only:
+            self._dev_only.add(key)
+        else:
+            self._dev_only.discard(key)
 
     def get(self, sop_id: str, sop_version: str, step_number: int) -> Optional[StepBinding]:
-        """Retrieve pre-approved binding, or None if not registered."""
-        return self._bindings.get((sop_id, sop_version, step_number))
+        """Retrieve pre-approved binding, or None if not registered (dev-only bindings count only in dev)."""
+        key = (sop_id, sop_version, step_number)
+        if key in self._dev_only and not is_dev():
+            return None
+        return self._bindings.get(key)
 
     def verify_binding_approval_or_raise(self, binding: StepBinding) -> None:
         """Verify two-person approval and canonical hash integrity."""
@@ -89,6 +116,10 @@ class BindingRegistry:
                 f"expected '{expected_hash}', got '{binding.binding_hash}'"
             )
 
+    def _register_fixture(self, binding: StepBinding) -> None:
+        """Pilot fixtures name example approvers, not real Hub approvals: dev-only."""
+        self.register(binding, dev_only=True)
+
     def _register_pilot_bindings(self) -> None:
         """Pre-register default pre-approved bindings for pilot SOPs."""
         # SOP-WIN-014: Print Spooler (Step 1: Inspect, Step 2: Restart)
@@ -106,7 +137,7 @@ class BindingRegistry:
             ),
         ]
         h1 = compute_binding_hash("SOP-WIN-014", "1.0.0", 1, "winrm_jea", "get_service", b1_params, "lead_ops@northwind.com", "sec_reviewer@northwind.com")
-        self.register(StepBinding(
+        self._register_fixture(StepBinding(
             sop_id="SOP-WIN-014", sop_version="1.0.0", step_number=1, tool_name="winrm_jea",
             operation="get_service", parameter_bindings=b1_params,
             process_owner_approver="lead_ops@northwind.com", security_reviewer_approver="sec_reviewer@northwind.com",
@@ -127,7 +158,7 @@ class BindingRegistry:
             ),
         ]
         h2 = compute_binding_hash("SOP-WIN-014", "1.0.0", 2, "winrm_jea", "restart_service", b2_params, "lead_ops@northwind.com", "sec_reviewer@northwind.com")
-        self.register(StepBinding(
+        self._register_fixture(StepBinding(
             sop_id="SOP-WIN-014", sop_version="1.0.0", step_number=2, tool_name="winrm_jea",
             operation="restart_service", parameter_bindings=b2_params,
             process_owner_approver="lead_ops@northwind.com", security_reviewer_approver="sec_reviewer@northwind.com",
@@ -146,7 +177,7 @@ class BindingRegistry:
         ]
         for step_num, op, params in net_specs:
             h = compute_binding_hash("SOP-NET-006", "1.0.0", step_num, "winrm_jea", op, params, "lead_ops@northwind.com", "sec_reviewer@northwind.com")
-            self.register(StepBinding(
+            self._register_fixture(StepBinding(
                 sop_id="SOP-NET-006", sop_version="1.0.0", step_number=step_num, tool_name="winrm_jea",
                 operation=op, parameter_bindings=params,
                 process_owner_approver="lead_ops@northwind.com", security_reviewer_approver="sec_reviewer@northwind.com",

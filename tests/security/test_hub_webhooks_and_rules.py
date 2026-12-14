@@ -107,6 +107,8 @@ def test_hub_client_secret_scan_clearance_and_fetch_audit_log():
     # 1. Rule 8: secret inside signed SOP payload fails closed
     client_secret = HubClient(
         token_manager=_token_mgr(),
+        hub_public_key=pub,
+        hub_key_id="hub-key-1",
         transport=lambda m, p, h, b: _signed_response({"steps": [{"cmd": "password=SuperSecret123!"}]}, "INTERNAL"),
     )
     with pytest.raises(CryptographicVerificationError, match="SECRET_EXPOSED_IN_SOP"):
@@ -116,6 +118,8 @@ def test_hub_client_secret_scan_clearance_and_fetch_audit_log():
     clean_body = {"steps": [{"step": 1, "tool": "monitoring", "op": "check_sql"}]}
     client_ok = HubClient(
         token_manager=_token_mgr(),
+        hub_public_key=pub,
+        hub_key_id="hub-key-1",
         transport=lambda m, p, h, b: _signed_response(clean_body, "RESTRICTED"),
         audit_callback=audit_records.append,
     )
