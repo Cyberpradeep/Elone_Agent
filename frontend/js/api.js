@@ -146,8 +146,6 @@ export const api = {
     json: notes ? { notes } : {},
   }),
   getCanonical: sopId => request(`/api/governance/sops/${id(sopId)}/canonical`),
-  updateCanonical: (sopId, canonical) => request(`/api/governance/sops/${id(sopId)}/canonical`, { method: 'PUT', json: canonical }),
-  syncPlaybook: (sopId, canonical) => request(`/api/governance/sops/${id(sopId)}/sync-playbook`, { method: 'POST', json: { canonical_sop: canonical } }),
   searchDownstream: ({ query = '', department, limit = 10 } = {}) => request('/api/governance/downstream/search', {
     method: 'POST',
     json: { query, ...(department ? { department } : {}), limit },

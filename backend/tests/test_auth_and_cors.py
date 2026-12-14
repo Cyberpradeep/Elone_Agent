@@ -1070,12 +1070,15 @@ assert ds_a_l1.json()["caller_clearance"] == "L1"
 stats_a = client.get("/api/governance/downstream/stats?tenant_id=tn_globex", headers=hdrs["agent_a_l1"]).json()
 assert stats_a["tenant_id"] == "tn_northwind"
 
-# Published canonical PUT / sync-playbook: allowed for process_owner & admin, blocked (403) for security_reviewer
+# Published canonical PUT / sync-playbook: published SOPs are read-only -> 409 published_immutable for process_owner & admin,
+# still blocked (403) for security_reviewer
 pub_canon = client.get("/api/governance/sops/SOP-NW-L1/canonical", headers=hdrs["alice_a"]).json()
 assert client.put("/api/governance/sops/SOP-NW-L1/canonical", headers=hdrs["sec_a"], json=pub_canon).status_code == 403
 assert client.post("/api/governance/sops/SOP-NW-L1/sync-playbook", headers=hdrs["sec_a"], json=pub_canon).status_code == 403
-assert client.put("/api/governance/sops/SOP-NW-L1/canonical", headers=hdrs["alice_a"], json=pub_canon).status_code == 200
-assert client.post("/api/governance/sops/SOP-NW-L1/sync-playbook", headers=hdrs["admin_a"], json={"canonical_sop": pub_canon}).status_code == 200
+r_pub_canon = client.put("/api/governance/sops/SOP-NW-L1/canonical", headers=hdrs["alice_a"], json=pub_canon)
+assert r_pub_canon.status_code == 409 and r_pub_canon.json()["error_code"] == "published_immutable", r_pub_canon.text
+r_pub_sync = client.post("/api/governance/sops/SOP-NW-L1/sync-playbook", headers=hdrs["admin_a"], json={"canonical_sop": pub_canon})
+assert r_pub_sync.status_code == 409 and r_pub_sync.json()["error_code"] == "published_immutable", r_pub_sync.text
 
 # DELETE /api/sops/{id}: strictly admin ONLY (process_owner, security_reviewer, agent, cross-tenant blocked!)
 assert client.delete("/api/sops/SOP-NW-L1", headers=hdrs["alice_a"]).status_code == 403

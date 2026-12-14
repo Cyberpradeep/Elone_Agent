@@ -71,8 +71,6 @@ from agents.a5_review.draft_store import purge_staged_draft
 from agents.a1_ingestion import extract_ordered_sop_content
 from agents.a2_structuring.canonical_builder import (
     build_canonical_sop_from_draft,
-    sync_canonical_to_playbook,
-    write_canonical_sop_json,
     _locate_quote,
 )
 from schemas.canonical_sop_schema import validate_canonical_sop_dict
@@ -748,8 +746,29 @@ async def api_governance_get_canonical(request: Request):
     return JSONResponse(data)
 
 
+_PUBLISHED_IMMUTABLE_ERROR = (
+    "Published SOPs are read-only. To change it, an admin deletes the published playbook, "
+    "then re-ingest the SOP for review."
+)
+
+
+def _refuse_published_write(request: Request, principal, sop_id: str, event: str) -> JSONResponse:
+    """Audits and refuses a direct write to a published SOP (published SOPs never change in place)."""
+    log_auth_event(
+        event,
+        identity=principal.identity, sub=principal.sub, roles=principal.roles,
+        tenant_id=principal.tenant_id, clearance=principal.clearance,
+        actor_type=principal.actor_type, client_ip=get_client_ip(request), path=str(request.url.path),
+        status="rejected", detail=f"sop_id={sop_id}; published_immutable",
+    )
+    return JSONResponse(
+        {"error": _PUBLISHED_IMMUTABLE_ERROR, "error_code": "published_immutable"},
+        status_code=409,
+    )
+
+
 async def api_governance_update_canonical(request: Request):
-    """Updates canonical JSON strictly for already-published SOPs (process_owner/admin only within tenant & clearance)."""
+    """Refuses direct canonical writes: published SOPs are read-only (409 published_immutable); drafts/unknown SOPs get 409 not_published."""
     principal = authenticate_request(
         request,
         allowed_roles=(ROLE_PROCESS_OWNER, ROLE_ADMIN),
@@ -799,22 +818,11 @@ async def api_governance_update_canonical(request: Request):
             status_code=409,
         )
 
-    req_tier = normalize_clearance((body.get("classification") or {}).get("level") or meta["classification_level"])
-    enforce_clearance_access(principal, req_tier, request=request)
-    body["sop_id"] = sop_id
-    body["tenant_id"] = principal.tenant_id
-    body.setdefault("lifecycle", {})["state"] = "published"
-    category = body.get("category") or os.path.basename(os.path.dirname(existing[0])) or "general"
-    try:
-        json_path = write_canonical_sop_json(body, category=category)
-        sync_canonical_to_playbook(body, category=category)
-        return JSONResponse({"status": "updated", "sop_id": sop_id, "path": json_path})
-    except Exception as e:
-        return JSONResponse({"error": f"Failed updating canonical SOP: {e}"}, status_code=400)
+    return _refuse_published_write(request, principal, sop_id, "published_canonical_update_refused")
 
 
 async def api_governance_sync_playbook(request: Request):
-    """Synchronizes canonical JSON to OKF playbook strictly for already-published SOPs (process_owner/admin only)."""
+    """Refuses playbook sync for published SOPs (read-only); drafts/unknown SOPs get 409 not_published (process_owner/admin only)."""
     principal = authenticate_request(
         request,
         allowed_roles=(ROLE_PROCESS_OWNER, ROLE_ADMIN),
@@ -865,17 +873,7 @@ async def api_governance_sync_playbook(request: Request):
             status_code=409,
         )
 
-    canonical_data = body.get("canonical_sop") or body
-    req_tier = normalize_clearance((canonical_data.get("classification") or {}).get("level") or meta["classification_level"])
-    enforce_clearance_access(principal, req_tier, request=request)
-    canonical_data["sop_id"] = sop_id
-    canonical_data["tenant_id"] = principal.tenant_id
-
-    try:
-        md_path = sync_canonical_to_playbook(canonical_data)
-        return JSONResponse({"status": "synced", "sop_id": sop_id, "playbook_path": md_path})
-    except Exception as e:
-        return JSONResponse({"error": f"Sync failed: {e}"}, status_code=400)
+    return _refuse_published_write(request, principal, sop_id, "published_playbook_sync_refused")
 
 
 async def api_governance_downstream_search(request: Request):
