@@ -13,6 +13,13 @@ from contracts.policy import RiskLevelEnum
 from contracts.sop import SOP_ID_PATTERN, SOPReference
 
 
+# A manual SOP step is planned as this marker "tool". It names no real system: the executor
+# hands the run over to a person when it reaches it and calls nothing.
+HUMAN_HANDOVER_TOOL = "human_handover"
+HUMAN_HANDOVER_OPERATION = "hand_over"
+MANUAL_STEP_TYPE = "manual"
+
+
 class ParameterSourceEnum(str, Enum):
     """Allowed origins for command parameters (preventing prompt hallucination)."""
 

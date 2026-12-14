@@ -4,9 +4,39 @@ import os
 import re
 import socket
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 # pyrefly: ignore [missing-import]
 import winrm
+
+from shared.environment import DevOnlyFeatureError, require_dev
+
+WINRM_CA_BUNDLE_ENV = "ELONE_WINRM_CA_BUNDLE"
+INSECURE_WINRM_ENV = "ELONE_DEV_ALLOW_INSECURE_WINRM"
+
+
+class WinRMTransportRefused(Exception):
+    """The WinRM transport settings are unsafe for this environment; nothing is sent."""
+
+
+def winrm_endpoint_settings(resolved_target: str) -> Tuple[str, Dict[str, Any]]:
+    """HTTPS on 5986 with certificate validation; plain HTTP 5985 only in dev when allowed.
+
+    The CA bundle comes from ELONE_WINRM_CA_BUNDLE (else the system store).
+    ELONE_DEV_ALLOW_INSECURE_WINRM=true allows http/5985 with no certificate check, in dev only.
+    """
+    if (os.environ.get(INSECURE_WINRM_ENV) or "").strip().lower() == "true":
+        try:
+            require_dev(INSECURE_WINRM_ENV)
+        except DevOnlyFeatureError as exc:
+            raise WinRMTransportRefused(str(exc)) from exc
+        return f"http://{resolved_target}:5985/wsman", {"server_cert_validation": "ignore"}
+    kwargs: Dict[str, Any] = {"server_cert_validation": "validate"}
+    ca_bundle = (os.environ.get(WINRM_CA_BUNDLE_ENV) or "").strip()
+    if ca_bundle:
+        if not os.path.isfile(ca_bundle):
+            raise WinRMTransportRefused(f"{WINRM_CA_BUNDLE_ENV} does not point to a readable CA bundle")
+        kwargs["ca_trust_path"] = ca_bundle
+    return f"https://{resolved_target}:5986/wsman", kwargs
 
 
 def resolve_remote_target(hostname: str) -> str:
@@ -49,7 +79,8 @@ def run_remote_command(
 
     Dynamically resolves local vs remote machine using socket DNS, COMPUTERNAME, and local IP.
     If target matches local machine, uses direct local subprocess execution (0 network overhead).
-    For remote hosts, connects via PyWinRM over HTTP (port 5985) with automatic mDNS resolution fallback.
+    For remote hosts, connects via PyWinRM over HTTPS (port 5986) with certificate validation;
+    plain HTTP 5985 only in dev with ELONE_DEV_ALLOW_INSECURE_WINRM=true.
     Never elevates: a command that needs administrator rights fails with a clear message,
     because privileged actions must go through a JEA endpoint that grants that capability.
     Credentials must be passed in (from the vault or the dev credentials file); there is no default.
@@ -137,7 +168,18 @@ def run_remote_command(
         }
     user, pwd = username, password
     resolved_target = resolve_remote_target(hostname)
-    endpoint = f"http://{resolved_target}:5985/wsman"
+    try:
+        endpoint, tls_kwargs = winrm_endpoint_settings(resolved_target)
+    except WinRMTransportRefused as exc:
+        return {
+            "success": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": f"Insecure WinRM transport refused: {exc}",
+            "command": command,
+            "hostname": hostname,
+            "error": "WINRM_TRANSPORT_REFUSED",
+        }
 
     user_formats = [user]
     if "\\" not in user and "@" not in user:
@@ -154,7 +196,7 @@ def run_remote_command(
                 target=endpoint,
                 auth=(try_user, pwd),
                 transport="ntlm",
-                server_cert_validation="ignore",
+                **tls_kwargs,
                 read_timeout_sec=read_timeout,
                 operation_timeout_sec=op_timeout,
             )

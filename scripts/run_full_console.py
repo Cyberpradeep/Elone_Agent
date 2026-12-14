@@ -42,12 +42,21 @@ from contracts.audit import AuditEvent  # noqa: E402
 from contracts.plan import ParameterBinding, ParameterSourceEnum, StepBinding  # noqa: E402
 from events import TelemetryCollector  # noqa: E402
 from events.sse import get_event_bus  # noqa: E402
+from hub_client.factory import HubConfigError, HubMode, build_engine_hub, load_hub_settings  # noqa: E402
 from hub_client.mock_hub import MockHubService  # noqa: E402
 from hub_client.webhooks import HubWebhookReceiver  # noqa: E402
 from orchestrator.output_validator import SafeStepOutputValidator, build_live_output_validator  # noqa: E402
 from orchestrator.runtime import EngineRuntime  # noqa: E402
 from shared.asset_lookup import lookup_asset_by_identifier  # noqa: E402
-from shared.environment import StartupFlags, assert_startup_safe, hub_public_key_configured, require_dev  # noqa: E402
+from shared.environment import (  # noqa: E402
+    DevOnlyFeatureError,
+    StartupFlags,
+    UnsafeStartupError,
+    assert_startup_safe,
+    current_env,
+    hub_public_key_configured,
+    require_dev,
+)
 from tools.adapters.mock import build_mock_registry  # noqa: E402
 from tools.adapters.real.shell_exec import RealShellExec  # noqa: E402
 
@@ -162,15 +171,30 @@ def main() -> None:
     args = parser.parse_args()
     load_dotenv()
 
+    global TENANT
+    hub_problems: list[str] = []
+    try:
+        hub_settings = load_hub_settings()  # ELONE_HUB_MODE=mock|real; refuses unsafe settings
+    except (HubConfigError, DevOnlyFeatureError) as exc:
+        hub_settings, hub_problems = None, [f"Hub configuration: {exc}"]
+    real_hub = hub_settings is not None and hub_settings.mode == HubMode.REAL
+    if real_hub:
+        # The Hub tenant comes from the agent token's tenant, configured as ELONE_TENANT_ID.
+        TENANT = hub_settings.tenant_id
     md_approvers = _dev_md_approvers()
-    load_md = not args.no_md and md_approvers is not None
-    assert_startup_safe(StartupFlags(
-        real_shell=args.real_shell,
-        markdown_sop_loading=load_md,
-        mock_hub=True,
-        demo_tokens=True,
-        hub_public_key_configured=hub_public_key_configured(),
-    ))
+    load_md = not real_hub and not args.no_md and md_approvers is not None
+    try:
+        assert_startup_safe(StartupFlags(
+            real_shell=args.real_shell,
+            markdown_sop_loading=load_md,
+            mock_hub=not real_hub,
+            demo_tokens=True,
+            hub_public_key_configured=hub_public_key_configured(),
+        ))
+    except UnsafeStartupError as err:
+        raise UnsafeStartupError(err.environment, err.problems + hub_problems) from None
+    if hub_problems:
+        raise UnsafeStartupError(current_env(), hub_problems)
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     audit_db_path = _runtime_db_path("ELONE_AUDIT_DB_PATH", os.path.join(repo_root, "data", "engine_audit.sqlite"))
@@ -190,9 +214,15 @@ def main() -> None:
     bindings = _pilot_bindings()
     locks = _build_resource_locks(repo_root)
     default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
-    telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService(include_pilot_sops=not args.md_only)
+    telemetry, bus = TelemetryCollector(), get_event_bus()
+    engine_hub = build_engine_hub(
+        hub_settings, tool_registry=registry, binding_registry=bindings,
+        mock_factory=lambda: MockHubService(include_pilot_sops=not args.md_only),
+    )
+    hub = engine_hub.hub_service  # None in real mode: the runtime uses engine_hub.hub_client
+    logging.getLogger("console").info("Hub mode: %s (tenant %s)", hub_settings.mode.value, TENANT)
     md_loaded_ids: list[str] = []
-    if not args.no_md and md_approvers is None:
+    if not real_hub and not args.no_md and md_approvers is None:
         logging.getLogger("console").warning(
             "Markdown SOPs not loaded: set ELONE_DEV_MD_PROCESS_OWNER and ELONE_DEV_MD_SECURITY_REVIEWER "
             "to two distinct approvers (dev only)")
@@ -217,13 +247,13 @@ def main() -> None:
         "bounded-llm + deterministic" if (not disable_llm and output_validator.provider) else "deterministic-only",
     )
 
-    if not args.no_seed:
+    if not args.no_seed and not real_hub:
         seed_rows = ([] if args.md_only else list(SEED_ISSUES)) + _build_md_seed_issues(hub, md_loaded_ids, real_shell=real_shell)
         for iid, title, prio, sop_id in seed_rows:
             issues.upsert(IssueSummary(issue_id=iid, tenant_id=TENANT, title=title, priority=prio, sop_id=sop_id, mode="SUPERVISED", state="RECEIVED"))
 
     rt = EngineRuntime(
-        hub_service=hub, registry=registry, cmdb=cmdb, locks=locks, db=db, audit_store=audit, evidence_store=evidence,
+        hub_service=hub, hub_client=engine_hub.hub_client, registry=registry, cmdb=cmdb, locks=locks, db=db, audit_store=audit, evidence_store=evidence,
         issues=issues, binding_registry=bindings, approval_manager=GLOBAL_APPROVAL_MANAGER,
         scorecard=scorecard, mode_router=ModeRouter(scorecard, strict_enforcement=True, require_promotion=True),
         a1_classifier=a1_classifier,
@@ -234,7 +264,7 @@ def main() -> None:
 
     configure_console_services(ConsoleServices(registry, audit, evidence, telemetry, issues))
     configure_engine_runtime(rt)
-    pub_key = hub.get_signing_keys()["keys"][0]["public_key_hex"]
+    pub_key = hub_settings.public_key if real_hub else hub.get_signing_keys()["keys"][0]["public_key_hex"]
     configure_webhook_receiver(HubWebhookReceiver(hub_public_key=pub_key))
 
     def _publish(msg):

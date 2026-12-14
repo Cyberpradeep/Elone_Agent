@@ -15,7 +15,14 @@ from api.routes_controls import configure_engine_runtime, router as controls_rou
 from api.routes_autonomy import clear_pending_promotions, router as autonomy_router
 from api.routes_reports import router as reports_router
 from api.routes_webhooks import configure_webhook_receiver, router as webhooks_router
-from shared.environment import StartupFlags, assert_startup_safe, hub_public_key_configured
+from hub_client.factory import hub_startup_problems
+from shared.environment import (
+    StartupFlags,
+    UnsafeStartupError,
+    assert_startup_safe,
+    current_env,
+    hub_public_key_configured,
+)
 
 _DEMO_TOKENS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tokens.txt")
 
@@ -34,11 +41,16 @@ def create_api_app() -> FastAPI:
     """Create a standalone FastAPI test application mounting versioned API routes.
 
     In uat/prod this refuses to build the app without a pinned Hub key or with a demo tokens.txt.
+    In every environment it refuses Hub settings the Hub factory would refuse (one factory
+    decides for the console and the API).
     """
     assert_startup_safe(StartupFlags(
         demo_tokens=os.path.exists(_DEMO_TOKENS_FILE),
         hub_public_key_configured=hub_public_key_configured(),
     ))
+    hub_problems = hub_startup_problems()
+    if hub_problems:
+        raise UnsafeStartupError(current_env(), hub_problems)
     app = FastAPI(title="SOP Execution Engine API", version="1.0.0")
     app.include_router(api_v1_router)
     return app

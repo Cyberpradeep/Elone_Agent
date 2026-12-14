@@ -56,6 +56,25 @@ class HubUnreachableError(HubClientError):
     pass
 
 
+class HubUnavailableError(HubUnreachableError):
+    """Raised when the Hub answers 503: it is up but cannot serve signed SOPs right now."""
+    pass
+
+
+class SOPIntegrityError(CryptographicVerificationError):
+    """Raised when the Hub reports 409 integrity_failure: the stored SOP failed its own checks."""
+    pass
+
+
+_SAFE_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def _hub_error_code(response_data: Any) -> str:
+    """The Hub's error_code if it is a plain identifier; Hub text is untrusted, never echoed raw."""
+    code = response_data.get("error_code") if isinstance(response_data, dict) else None
+    return code if isinstance(code, str) and _SAFE_ERROR_CODE_RE.match(code) else "unknown"
+
+
 # Type signature for injectable HTTP transport: (method, path, headers, body) -> (status_code, response_dict)
 TransportCallable = Callable[[str, str, Dict[str, str], Optional[Dict[str, Any]]], Tuple[int, Dict[str, Any]]]
 
@@ -65,7 +84,11 @@ def build_requests_mtls_transport(
     ca_cert: Optional[str] = None,
     timeout: float = 10.0,
 ) -> TransportCallable:
-    """Create a real HTTPS/mTLS transport backed by requests."""
+    """Create the real HTTP(S) transport backed by requests.
+
+    Certificates are always verified (against ca_cert if given, else the system store);
+    client_cert enables mTLS. Redirects are refused.
+    """
 
     def _transport(
         method: str,
@@ -81,6 +104,7 @@ def build_requests_mtls_transport(
             cert=client_cert,
             verify=ca_cert if ca_cert else True,
             timeout=timeout,
+            allow_redirects=False,  # Never follow a redirect: the bearer token must not leave the Hub
         )
         try:
             data = resp.json() if resp.content else {}
@@ -136,21 +160,13 @@ class HubClient:
         # Pinned trust anchor: explicit arguments, else the environment. Never the response.
         self.hub_public_key = (hub_public_key or os.environ.get("ELONE_HUB_PUBLIC_KEY", "")).strip() or None
         self.hub_key_id = (hub_key_id or os.environ.get("ELONE_HUB_KEY_ID", "")).strip() or None
-        if transport is not None:
-            self._transport = transport
-        elif client_cert is not None or ca_cert is not None:
-            self._transport = build_requests_mtls_transport(client_cert, ca_cert, timeout)
-        else:
-            self._transport = self._default_mock_transport
+        # No silent mock fallback: without an injected transport the client talks to the real Hub.
+        self._transport = transport if transport is not None else build_requests_mtls_transport(
+            client_cert, ca_cert, timeout
+        )
         self.timeout = timeout
         self.audit_callback = audit_callback
         self.fetch_audit_log: List[Dict[str, Any]] = []
-
-    def _default_mock_transport(
-        self, method: str, path: str, headers: Dict[str, str], body: Optional[Dict[str, Any]]
-    ) -> Tuple[int, Dict[str, Any]]:
-        """Fallback mock transport for local execution and self-contained testing."""
-        return 404, {"error": "Not Found", "message": f"Endpoint {method} {path} not configured in mock"}
 
     def _build_headers(self, tenant_id: Optional[str] = None) -> Dict[str, str]:
         """Construct secure request headers with Bearer token and tenant context."""
@@ -178,18 +194,33 @@ class HubClient:
         try:
             status_code, response_data = self._transport(method, url_path, headers, body)
         except Exception as e:
-            raise HubUnreachableError(f"Failed to connect to Governance Hub at {url_path}: {e}") from e
+            # Name the failure type only: exception text can carry URLs with credentials.
+            raise HubUnreachableError(
+                f"Failed to connect to Governance Hub for {endpoint}: {type(e).__name__}; failing closed"
+            ) from e
 
         if status_code == 200:
+            if not isinstance(response_data, dict):
+                raise HubClientError(f"Hub returned a non-JSON-object body for {endpoint}; failing closed")
             return response_data
-        elif status_code == 401:
-            raise HubAuthenticationError(f"Hub returned 401 Unauthorized for {endpoint}")
-        elif status_code == 403:
-            raise HubAuthorizationError(f"Hub returned 403 Forbidden: Tenant isolation or permission violation")
-        elif status_code == 404:
-            raise SOPNotFoundError(f"Resource not found on Hub: {endpoint}")
-        else:
-            raise HubClientError(f"Hub request failed with status {status_code}: {response_data}")
+        code = _hub_error_code(response_data)
+        if status_code == 401:
+            raise HubAuthenticationError(
+                f"Hub refused the engine's token (401 {code}) for {endpoint}: check ELONE_HUB_TOKEN"
+            )
+        if status_code == 403:
+            raise HubAuthorizationError(
+                f"Hub returned 403 Forbidden ({code}) for {endpoint}: wrong tenant or the agent token lacks permission"
+            )
+        if status_code == 404:
+            raise SOPNotFoundError(f"Hub has no such resource for this tenant (404 {code}): {endpoint}")
+        if status_code == 409:
+            raise SOPIntegrityError(
+                f"Hub reported an integrity failure (409 {code}) for {endpoint}: refusing this SOP"
+            )
+        if status_code == 503:
+            raise HubUnavailableError(f"Hub is unavailable (503 {code}) for {endpoint}; failing closed")
+        raise HubClientError(f"Hub request failed with status {status_code} ({code}) for {endpoint}; failing closed")
 
     def get_sop_by_id(
         self,

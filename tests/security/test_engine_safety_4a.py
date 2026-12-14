@@ -706,6 +706,12 @@ def test_api_app_refuses_prod_without_hub_key_or_with_tokens_file(monkeypatch, t
         api.create_api_app()
     monkeypatch.setenv("ELONE_HUB_PUBLIC_KEY", "ab" * 32)
     monkeypatch.setenv("ELONE_HUB_KEY_ID", "hub-key-1")
+    # Step 4b: prod also needs a valid real-Hub config (https URL, tenant, token from the vault).
+    monkeypatch.delenv("ELONE_HUB_MODE", raising=False)
+    monkeypatch.delenv("ELONE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("ELONE_HUB_URL", "https://hub.example.test")
+    monkeypatch.setenv("ELONE_TENANT_ID", "tn_example")
+    monkeypatch.setenv("ELONE_HUB_TOKEN_VAULT_PATH", "secret/elone/hub-token")
     assert api.create_api_app() is not None
     (tmp_path / "tokens.txt").write_text("demo", encoding="utf-8")
     with pytest.raises(UnsafeStartupError, match="demo tokens"):

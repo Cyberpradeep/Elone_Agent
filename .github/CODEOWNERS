@@ -1,0 +1,6 @@
+# Step bindings decide what the engine is allowed to run on client systems.
+# Every change under bindings/ needs review from the binding approvers.
+# PLACEHOLDER: replace the team below with the real GitHub team or users before enabling
+# "Require review from Code Owners" on the protected branches.
+/bindings/ @elone/sop-binding-approvers
+/.github/CODEOWNERS @elone/sop-binding-approvers

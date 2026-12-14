@@ -4,9 +4,43 @@ import os
 import re
 import socket
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 # pyrefly: ignore [missing-import]
 import paramiko
+
+KNOWN_HOSTS_ENV = "ELONE_SSH_KNOWN_HOSTS"
+
+
+def _ssh_refusal(command: str, hostname: str, code: str, reason: str) -> Dict[str, Any]:
+    """A clear, non-retryable refusal: nothing was sent to the host."""
+    return {
+        "success": False,
+        "exit_code": -1,
+        "stdout": "",
+        "stderr": reason,
+        "command": command,
+        "hostname": hostname,
+        "error": code,
+        "protocol": "ssh",
+    }
+
+
+def _pin_host_keys(client: "paramiko.SSHClient") -> Optional[str]:
+    """Trust only host keys in the ELONE_SSH_KNOWN_HOSTS file; unknown hosts are rejected.
+
+    Returns a refusal reason, or None when the keys are loaded.
+    """
+    path = (os.environ.get(KNOWN_HOSTS_ENV) or "").strip()
+    if not path:
+        return f"{KNOWN_HOSTS_ENV} is not set: refusing SSH without pinned host keys"
+    if not os.path.isfile(path):
+        return f"{KNOWN_HOSTS_ENV} does not point to a readable known_hosts file"
+    try:
+        client.load_host_keys(path)
+    except (OSError, paramiko.SSHException) as exc:
+        return f"Cannot load {KNOWN_HOSTS_ENV}: {type(exc).__name__}"
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
+    return None
 
 
 def resolve_remote_target(hostname: str) -> str:
@@ -138,7 +172,10 @@ def run_remote_ssh_command(
     user, pwd = username, password
 
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    refusal = _pin_host_keys(client)
+    if refusal is not None:
+        client.close()
+        return _ssh_refusal(command, hostname, "SSH_KNOWN_HOSTS_MISSING", refusal)
 
     try:
         client.connect(
@@ -171,6 +208,23 @@ def run_remote_ssh_command(
             "stderr": stderr,
             "command": command,
             "hostname": hostname,
+            "protocol": "ssh",
+        }
+    except paramiko.BadHostKeyException:
+        return _ssh_refusal(command, hostname, "SSH_HOST_KEY_MISMATCH",
+                            "The host's SSH key does not match the pinned key: refusing to connect")
+    except paramiko.SSHException as e:
+        if "known_hosts" in str(e):
+            return _ssh_refusal(command, hostname, "SSH_HOST_KEY_UNKNOWN",
+                                f"The host is not in {KNOWN_HOSTS_ENV}: refusing to connect")
+        return {
+            "success": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": f"[Paramiko SSH Error]: {str(e)}",
+            "command": command,
+            "hostname": hostname,
+            "error": str(e),
             "protocol": "ssh",
         }
     except Exception as e:

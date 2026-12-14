@@ -1,0 +1,22 @@
+# Approved step bindings for Hub SOP SOP-V1-ALPHA version 1.0.0 (the Hub test fixture SOP).
+#
+# EXAMPLE: the approver names are dev placeholders (see bindings/APPROVERS.yaml), not real
+# approvals. canonical_sha256 must equal the hash the Hub serves for this exact version;
+# if the SOP changes, the engine refuses to plan until a new file is approved.
+#
+# Every Hub step must appear exactly once:
+#   bound step:  {step: N, tool: <registered tool>, op: <operation>, params: [...]}
+#   manual step: {step: N, manual: true, reason: "..."}
+# params use only these sources: TICKET_ENTITY, CMDB_LOOKUP, SOP_CONSTANT, PREVIOUS_STEP_OUTPUT.
+sop_id: SOP-V1-ALPHA
+sop_version: 1.0.0
+canonical_sha256: 663639289a2212785868a41c019a43edfc6930ed7bd09f4e265e82fdbd2e1265
+process_owner_approver: example.process.owner
+security_reviewer_approver: example.security.reviewer
+approved_at: "2026-12-14T00:00:00Z"
+steps:
+  # Hub step 1: "Check the clock" (input: Get-Date). Get-Date is not on the read-only
+  # shell_exec allowlist, so a person does this step and the run hands over here.
+  - step: 1
+    manual: true
+    reason: "Get-Date is not on the shell_exec read-only allowlist; an engineer checks the host clock."

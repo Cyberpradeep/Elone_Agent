@@ -23,7 +23,7 @@ from contracts.discovery import (
     TargetStatusEnum,
     TARGET_OK,
 )
-from contracts.plan import ExecutionPlan, ExecutionStep
+from contracts.plan import HUMAN_HANDOVER_OPERATION, HUMAN_HANDOVER_TOOL, ExecutionPlan, ExecutionStep
 from agents.a3_discovery.cmdb import Cmdb
 from agents.a3_discovery.locks import DEFAULT_TTL_SECONDS, ResourceLockManager
 from tools.registry.registry import ToolAccessStatusEnum, ToolRegistry
@@ -45,6 +45,7 @@ NO_LOCK_OPERATIONS = {
     ("pagerduty", "trigger_page"),
     ("email", "send_email"),
     ("solandra", "resolve_ticket"),
+    (HUMAN_HANDOVER_TOOL, HUMAN_HANDOVER_OPERATION),  # Manual step: nothing to lock
 }
 
 

@@ -6,16 +6,21 @@ the Hub to verify that the active SOP is still PUBLISHED and its canonical SHA-2
 hash matches the original plan binding.
 """
 
-from typing import Any, Dict, Optional
-from hub_client.mock_hub import MockHubService
+import logging
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+HUB_STATUS_UNAVAILABLE = "Hub status unavailable"
 
 
 class PreStepGuardResult:
-    """Outcome of pre-mutation Hub re-check."""
+    """Outcome of pre-mutation Hub re-check. A failed check means STOPPED: nothing is sent."""
 
     def __init__(self, passed: bool, reason: str):
         self.passed = passed
         self.reason = reason
+        self.stopped = not passed
 
 
 def verify_pre_step_guard(
@@ -31,16 +36,21 @@ def verify_pre_step_guard(
     3. The Hub canonical SHA-256 hash has changed since plan creation -> Edge Case 4
     """
     if hub_service is None:
-        hub_service = MockHubService()
+        # No Hub configured: never substitute a mock. Fail closed.
+        logger.error("Pre-step guard for %s has no Hub client; stopping", sop_id)
+        return PreStepGuardResult(passed=False, reason=f"{HUB_STATUS_UNAVAILABLE}: no Hub client is configured")
 
     try:
         status_info = hub_service.get_sop_status(sop_id)
     except Exception as e:
-        # Rule 7: Fail closed when Hub is unreachable
+        # Rule 7: Fail closed when Hub is unreachable (logged, reported, never ignored)
+        logger.error("Pre-step guard Hub check failed for %s: %s", sop_id, type(e).__name__)
         return PreStepGuardResult(
             passed=False,
-            reason=f"Hub unreachable during pre-mutation check: {str(e)}",
+            reason=f"{HUB_STATUS_UNAVAILABLE}: Hub unreachable during pre-mutation check: {str(e)}",
         )
+    if not isinstance(status_info, dict):
+        return PreStepGuardResult(passed=False, reason=f"{HUB_STATUS_UNAVAILABLE}: Hub status reply is malformed")
 
     current_status = status_info.get("status")
     if current_status != "PUBLISHED":

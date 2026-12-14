@@ -19,6 +19,7 @@ from agents.a2_planning.provenance import resolve_step_parameters, ParameterProv
 READONLY_OPERATIONS = {
     "get_service", "query_service", "nslookup", "agent_health", "check_sql", "ping", "read_log",
     "run_readonly", "search_user", "verify_caller_identity", "invoke_readonly",
+    "hand_over",  # Manual-step hand-over: touches no system (contracts.plan.HUMAN_HANDOVER_OPERATION)
 }
 LOW_MUTATION_OPERATIONS = {"flush_dns", "clear_cache", "resolve_ticket", "send_email"}
 HIGH_MUTATION_OPERATIONS = {
