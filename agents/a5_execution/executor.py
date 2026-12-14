@@ -39,7 +39,7 @@ from contracts.execution import (
     compute_idempotency_key,
     new_invocation_id,
 )
-from contracts.plan import ExecutionStep
+from contracts.plan import HUMAN_HANDOVER_TOOL, MANUAL_STEP_TYPE, ExecutionStep
 from contracts.tools import OperationSpec
 from agents.a3_discovery.locks import ResourceLockManager, StaleLeaseError
 from agents.a5_execution.audit_sink import AuditSink
@@ -326,6 +326,13 @@ class StepExecutor:
         # 2. Pre-checks
         if self._stopped(ctx):
             return self._finish(run, StepStatusEnum.STOPPED, "KILL_SWITCH", "Kill switch engaged before the step")
+        if step.step_type == MANUAL_STEP_TYPE or step.tool_name == HUMAN_HANDOVER_TOOL:
+            # Approved as manual: call nothing, stop the run and hand over (final status NEEDS_HUMAN).
+            return self._finish(
+                run, blocked, "MANUAL_STEP_HANDOVER",
+                f"NEEDS_HUMAN: step {step.step_number} '{step.title}' is a manual step. "
+                "A person must do it; the run stops here for hand-over.",
+            )
         if not discovery.ready:
             return self._finish(run, blocked, discovery.blocked_reasons[0],
                                 f"Discovery blocked the step: {', '.join(discovery.blocked_reasons)}")

@@ -16,6 +16,7 @@ markitdown[all]>=0.0.1a3
 soupsieve>=4.0.0; python_full_version >= "3.11.5"
 huggingface_hub>=0.25.0
 requests>=2.31.0
+PyYAML>=6.0  # Approved step-binding files (bindings/)
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
 python-multipart>=0.0.9

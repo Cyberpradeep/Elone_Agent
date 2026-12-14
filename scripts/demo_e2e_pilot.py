@@ -120,6 +120,7 @@ def run_scenario_2_supervised_mode_approval():
         interrupt_on_approval=True,
         executor=executor,
         verifier=verifier,
+        hub_service=MockHubService(),  # The pre-step guard has no mock default: pass the dev Hub
     )
 
     sop = SOPReference(

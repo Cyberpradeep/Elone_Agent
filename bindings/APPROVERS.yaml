@@ -1,0 +1,17 @@
+# Who may approve step bindings, per Hub tenant.
+#
+# A binding file is accepted only if its process_owner_approver is listed under
+# process_owners and its security_reviewer_approver under security_reviewers for the
+# SOP's tenant, and the two are different people.
+#
+# EXAMPLE FILE: the names below are placeholders for local development, not real people.
+# examples_only: true makes the engine refuse this file in ELONE_ENV=uat or prod.
+# For uat/prod, replace the names with real approver ids and set examples_only: false.
+# Changes to this folder need review (see .github/CODEOWNERS).
+examples_only: true
+tenants:
+  tn_northwind:
+    process_owners:
+      - example.process.owner
+    security_reviewers:
+      - example.security.reviewer

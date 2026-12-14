@@ -1,0 +1,301 @@
+{
+  "GET /api/v1/exec/signing-keys": {
+    "body": {
+      "keys": [
+        {
+          "algorithm": "Ed25519",
+          "key_id": "test-key-1",
+          "public_key_hex": "893dce6f007b44b9f28c15961ebf915d9898ec0e8dedddf84091f175370bb63e"
+        }
+      ]
+    },
+    "status_code": 200
+  },
+  "GET /api/v1/exec/sop-requests": {
+    "body": {
+      "requests": [
+        {
+          "agent_identity": "engine-nw-l2",
+          "agent_sub": "agt_nw_l2",
+          "issue_id": "INC-1002",
+          "reason": "No SOP covers VPN profile resets.",
+          "received_at": "2026-12-14T06:45:01.179353Z",
+          "request_id": "req_ae9d71077f3b47bca6bb1c4b5727252e",
+          "requester_id": "engine-run-42",
+          "status": "RECEIVED",
+          "tenant_id": "tn_northwind",
+          "title": "Need a VPN reset SOP"
+        },
+        {
+          "agent_identity": "engine-nw-l1",
+          "agent_sub": "agt_nw_l1",
+          "issue_id": "INC-1001",
+          "reason": "No SOP covers VPN profile resets.",
+          "received_at": "2026-12-14T06:45:01.170112Z",
+          "request_id": "req_34177ee860f5493ebc24f1ebc842f08e",
+          "requester_id": "engine-run-42",
+          "status": "RECEIVED",
+          "tenant_id": "tn_northwind",
+          "title": "Need a VPN reset SOP"
+        }
+      ]
+    },
+    "status_code": 200
+  },
+  "GET /api/v1/sops": {
+    "body": {
+      "sops": [
+        {
+          "canonical_hash": "663639289a2212785868a41c019a43edfc6930ed7bd09f4e265e82fdbd2e1265",
+          "category": "network",
+          "classification": "INTERNAL",
+          "description": "Verify host time for SOP-V1-ALPHA\n1. Check the clock for SOP-V1-ALPHA",
+          "required_entities": [],
+          "sop_id": "SOP-V1-ALPHA",
+          "source_format": "text/plain",
+          "tenant_id": "tn_northwind",
+          "title": "V1 test SOP-V1-ALPHA",
+          "trigger_words": [
+            "v1",
+            "sop-v1-alpha"
+          ],
+          "version": "1.0.0"
+        },
+        {
+          "canonical_hash": "21944e9af890994bbaa6fd5d81822120012c3acda2d15736efe084d5a0131954",
+          "category": "network",
+          "classification": "INTERNAL",
+          "description": "Verify host time for SOP-V1-RETIRE\n1. Check the clock for SOP-V1-RETIRE",
+          "required_entities": [],
+          "sop_id": "SOP-V1-RETIRE",
+          "source_format": "text/plain",
+          "tenant_id": "tn_northwind",
+          "title": "V1 test SOP-V1-RETIRE",
+          "trigger_words": [
+            "v1",
+            "sop-v1-retire"
+          ],
+          "version": "1.0.0"
+        },
+        {
+          "canonical_hash": "7b548d86987876b71a6c795d2489bae3f2afea7cc10e6bd83f7c42b050196c03",
+          "category": "network",
+          "classification": "INTERNAL",
+          "description": "Verify host time for SOP-V1-SIGNED\n1. Check the clock for SOP-V1-SIGNED",
+          "required_entities": [],
+          "sop_id": "SOP-V1-SIGNED",
+          "source_format": "text/plain",
+          "tenant_id": "tn_northwind",
+          "title": "V1 test SOP-V1-SIGNED",
+          "trigger_words": [
+            "v1",
+            "sop-v1-signed"
+          ],
+          "version": "1.0.0"
+        }
+      ]
+    },
+    "status_code": 200
+  },
+  "GET /api/v1/sops/{sop_id}": {
+    "body": {
+      "body_json": {
+        "classification": {
+          "ai_suggested_level": "L0",
+          "confirmed": true,
+          "confirmed_at": "2026-12-14T06:44:59.890620+00:00",
+          "confirmed_by": "sec@nw.example",
+          "conflict": false,
+          "evidence_categories": [
+            "baseline_internal_sop"
+          ],
+          "level": "L0",
+          "rationale": "Deterministic rule classification",
+          "rule_level": "L0",
+          "score": 5
+        },
+        "department": {
+          "source_lines": [
+            2,
+            2
+          ],
+          "status": "missing",
+          "value": "Network"
+        },
+        "exceptions": [],
+        "issues": [],
+        "lifecycle": {
+          "approvals": [
+            {
+              "at": "2026-12-14T06:44:59.890620+00:00",
+              "by": "sec@nw.example",
+              "content_sha256": "da58ea906be1c61409b9b3984306f685784604595a26c5ebae14dbc0500338d6",
+              "version": 1
+            }
+          ],
+          "created_at": "2026-12-14T06:44:59.863580+00:00",
+          "published_at": "2026-12-14T06:44:59.922613+00:00",
+          "published_by": "alice@nw.example",
+          "state": "published",
+          "uploaded_by": "alice@nw.example"
+        },
+        "media": [],
+        "metadata_lines": [
+          2,
+          2
+        ],
+        "notes": [],
+        "owner": {
+          "source_lines": [
+            2,
+            2
+          ],
+          "status": "missing",
+          "value": "alice@nw.example"
+        },
+        "preconditions": [],
+        "provenance": {
+          "generated_at": "2026-12-14T06:44:59.863580+00:00",
+          "producing_agent": "A2_structuring",
+          "provider": "elverve_ai"
+        },
+        "purpose": {
+          "quote": "Verify host time for SOP-V1-ALPHA\n1. Check the clock for SOP-V1-ALPHA",
+          "source_lines": [
+            1,
+            2
+          ],
+          "text": "Verify host time for SOP-V1-ALPHA\n1. Check the clock for SOP-V1-ALPHA",
+          "verified": true
+        },
+        "quality": {
+          "blocking_issues_count": 0,
+          "completeness": 100.0,
+          "quality_score": 100.0,
+          "schema_valid": true,
+          "status": "Ready",
+          "traceability": 100.0
+        },
+        "references": [],
+        "review_date": {
+          "source_lines": [
+            2,
+            2
+          ],
+          "status": "missing",
+          "value": "2026-12-14"
+        },
+        "roles": [
+          {
+            "responsibility": "Executes V1 test SOP-V1-ALPHA",
+            "role": "Operator",
+            "source_lines": [
+              1
+            ]
+          }
+        ],
+        "schema_version": "1.0",
+        "scope": {
+          "quote": "Applies to network operations and authorized agents.",
+          "source_lines": [
+            1,
+            2
+          ],
+          "text": "Applies to network operations and authorized agents.",
+          "verified": true
+        },
+        "sop_id": "SOP-V1-ALPHA",
+        "source": {
+          "detected_type": "text/plain",
+          "extracted_lines": 2,
+          "file_sha256": "da58ea906be1c61409b9b3984306f685784604595a26c5ebae14dbc0500338d6",
+          "filename": "sop-v1-alpha.txt",
+          "ocr": false,
+          "pages": 1,
+          "sha256": "4076b7e592a72f23ce18d3983cabc99fe0c2d1077df08adf594b54d9bd6cb88d",
+          "size": 79
+        },
+        "steps": [
+          {
+            "action": "Check the clock for SOP-V1-ALPHA",
+            "actor": "agent",
+            "evidence_source": "document",
+            "expected_outcome": null,
+            "input": "Get-Date",
+            "n": 1,
+            "quote": "Check the clock for SOP-V1-ALPHA",
+            "requires_approval": false,
+            "risk": "low",
+            "source_lines": [
+              1,
+              2
+            ],
+            "step_type": "command",
+            "verified": true,
+            "warning": null
+          }
+        ],
+        "tenant_id": "tn_northwind",
+        "title": "V1 test SOP-V1-ALPHA",
+        "title_lines": [
+          1,
+          2
+        ],
+        "transformations": [],
+        "version": 1,
+        "version_label": {
+          "source_lines": [
+            2,
+            2
+          ],
+          "status": "missing",
+          "value": "v1.0"
+        }
+      },
+      "canonical_sha256": "663639289a2212785868a41c019a43edfc6930ed7bd09f4e265e82fdbd2e1265",
+      "ed25519_signature": "a6a1f7289dbdc48d58d5c17adb3e4bdd66bb39a58a1337e416abfdc5daecc1e45f06b4dcec2f63ce8795599bc699ebba9331214ea7b701d83d35c684dafb7405",
+      "key_id": "test-key-1",
+      "signed_at": "2026-12-14T06:44:59.950008Z",
+      "sop": {
+        "canonical_hash": "663639289a2212785868a41c019a43edfc6930ed7bd09f4e265e82fdbd2e1265",
+        "category": "network",
+        "classification": "INTERNAL",
+        "description": "Verify host time for SOP-V1-ALPHA\n1. Check the clock for SOP-V1-ALPHA",
+        "required_entities": [],
+        "sop_id": "SOP-V1-ALPHA",
+        "source_format": "text/plain",
+        "tenant_id": "tn_northwind",
+        "title": "V1 test SOP-V1-ALPHA",
+        "trigger_words": [
+          "v1",
+          "sop-v1-alpha"
+        ],
+        "version": "1.0.0"
+      },
+      "status": "PUBLISHED"
+    },
+    "status_code": 200
+  },
+  "GET /api/v1/sops/{sop_id}/status": {
+    "body": {
+      "canonical_hash": "663639289a2212785868a41c019a43edfc6930ed7bd09f4e265e82fdbd2e1265",
+      "sop_id": "SOP-V1-ALPHA",
+      "status": "PUBLISHED",
+      "version": "1.0.0"
+    },
+    "status_code": 200
+  },
+  "POST /api/v1/exec/sop-requests": {
+    "body": {
+      "request_id": "req_34177ee860f5493ebc24f1ebc842f08e",
+      "status": "RECEIVED"
+    },
+    "request": {
+      "issue_id": "INC-1001",
+      "reason": "No SOP covers VPN profile resets.",
+      "requester_id": "engine-run-42",
+      "title": "Need a VPN reset SOP"
+    },
+    "status_code": 200
+  }
+}

@@ -11,6 +11,7 @@ from orchestrator.state_graph import (
 )
 from orchestrator.checkpointer import SqliteCheckpointer
 from orchestrator.stubs import MockExecutorWorker, MockVerifierWorker
+from hub_client.mock_hub import MockHubService
 
 
 @pytest.fixture
@@ -87,7 +88,8 @@ def test_mode_2_supervised_pauses_before_mutation_and_resumes(sample_plan):
     executor = MockExecutorWorker()
     verifier = MockVerifierWorker()
     cp = SqliteCheckpointer(":memory:")
-    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier)
+    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier,
+                                      hub_service=MockHubService())  # pre-step guard needs an explicit Hub
 
     thread_id = "thread-sup-1"
     config = {"configurable": {"thread_id": thread_id}}
@@ -156,7 +158,8 @@ def test_mode_3_policy_based_selective_autonomy(sample_plan):
     executor = MockExecutorWorker()
     verifier = MockVerifierWorker()
     cp = SqliteCheckpointer(":memory:")
-    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier)
+    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier,
+                                      hub_service=MockHubService())  # pre-step guard needs an explicit Hub
 
     # Test L1 Autonomous Execution
     l1_plan = dict(sample_plan)
@@ -228,7 +231,8 @@ def test_mode_2_supervised_multistep_execution_after_approval(sample_plan):
     executor = MockExecutorWorker()
     verifier = MockVerifierWorker()
     cp = SqliteCheckpointer(":memory:")
-    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier)
+    graph = create_orchestrator_graph(checkpointer=cp, interrupt_on_approval=True, executor=executor, verifier=verifier,
+                                      hub_service=MockHubService())  # pre-step guard needs an explicit Hub
 
     thread_id = "thread-sup-multi-1"
     config = {"configurable": {"thread_id": thread_id}}
