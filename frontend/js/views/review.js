@@ -2,7 +2,7 @@
  * Review — Option A human-in-the-loop governance:
  * Security Reviewers decide L0–L3 review tasks (with SoD); Process Owners revise
  * changes_requested drafts and publish approved SOPs; Admins/Security Reviewers inspect
- * quarantine incidents; Process Owners/Admins edit published canonical JSON.
+ * quarantine incidents. Published canonical JSON is view-only (changes go through Re-ingest).
  */
 
 import { api } from '../api.js';
@@ -270,8 +270,6 @@ registerActions({
     try { canonical = await api.getCanonical(id); } catch (e) { toast(`Canonical SOP not available: ${e.message}`, 'error'); return; }
     const isDraft = canonical.lifecycle?.state !== 'published';
     const steps = canonical.steps || [];
-    const hasEditCap = hasCapability('can_edit_canonical');
-    const canEdit = hasEditCap && !isDraft;
 
     openModal({
       title: `Canonical SOP — ${id}`,
@@ -279,11 +277,11 @@ registerActions({
       body: `
         <div class="stack" data-sop="${esc(id)}" data-draft="${isDraft}">
           ${isDraft ? `<div class="callout warn">${icon('lock')}<div><b>Draft canonical JSON is read-only here.</b> Unapproved drafts cannot bypass review to write directly into the knowledge base. Process Owners revise drafts inside the Review queue task before Security Reviewer approval and publication.</div></div>` : ''}
-          ${!isDraft && !hasEditCap ? `<div class="callout">${icon('lock')}<div><b>Read-only view.</b> Direct canonical JSON edits are restricted to Process Owners and Admins.</div></div>` : ''}
+          ${!isDraft ? `<div class="callout">${icon('lock')}<div>Published SOPs are read-only. To change it, an admin deletes the published playbook, then re-ingest the SOP for review.</div></div>` : ''}
           <div class="tabs in-modal" role="tablist">
             <button class="tab active" role="tab" data-tab="summary">Summary</button>
             <button class="tab" role="tab" data-tab="steps">Steps <span class="tab-count">${steps.length}</span></button>
-            <button class="tab" role="tab" data-tab="json">${canEdit ? 'JSON editor' : 'JSON'}</button>
+            <button class="tab" role="tab" data-tab="json">JSON</button>
           </div>
           <div>
             <div class="tab-panel" data-panel="summary">
@@ -308,65 +306,16 @@ registerActions({
             </div>
             <div class="tab-panel" data-panel="json" hidden>
               <div class="stack-sm">
-                <textarea id="canon-json" class="textarea code" spellcheck="false" style="min-height:380px" ${canEdit ? '' : 'readonly'}>${esc(prettyJson(canonical))}</textarea>
-                ${canEdit ? `<div class="row-between"><span id="canon-status" class="tiny"></span><button type="button" class="btn btn-sm btn-ghost" data-action="canon-format">Format JSON</button></div>` : ''}
+                <textarea id="canon-json" class="textarea code" spellcheck="false" style="min-height:380px" readonly>${esc(prettyJson(canonical))}</textarea>
               </div>
             </div>
           </div>
         </div>`,
-      footer: canEdit ? `
-        <button class="btn btn-outline" data-action="close-modal">Close</button>
-        <button class="btn btn-secondary" data-action="canon-sync">Sync playbook only</button>
-        <button class="btn btn-primary" data-action="canon-save">Save &amp; sync</button>` : '<button class="btn btn-primary" data-action="close-modal">Close</button>',
-      onMount: root => {
-        bindTabs(root);
-        if (!canEdit) return;
-        const ta = root.querySelector('#canon-json');
-        const status = root.querySelector('#canon-status');
-        const check = () => {
-          try { JSON.parse(ta.value); status.textContent = '✓ Valid JSON'; status.className = 'tiny text-success'; }
-          catch (e) { status.textContent = `✕ ${e.message}`; status.className = 'tiny text-danger'; }
-        };
-        ta.addEventListener('input', check);
-        check();
-      },
+      footer: '<button class="btn btn-primary" data-action="close-modal">Close</button>',
+      onMount: root => bindTabs(root),
     });
   },
-
-  'canon-format': () => {
-    const ta = document.getElementById('canon-json');
-    try { ta.value = prettyJson(JSON.parse(ta.value)); ta.dispatchEvent(new Event('input')); } catch (e) { toast(`Invalid JSON: ${e.message}`, 'error'); }
-  },
-
-  'canon-save': async el => saveCanonical(el, 'save'),
-  'canon-sync': async el => saveCanonical(el, 'sync'),
 });
-
-async function saveCanonical(btn, mode) {
-  const wrap = document.querySelector('#modal-body [data-sop]');
-  const id = wrap?.dataset.sop;
-  if (!id || wrap.dataset.draft === 'true' || !hasCapability('can_edit_canonical')) {
-    toast('Only published canonical SOPs may be edited here.', 'error');
-    return;
-  }
-  let parsed;
-  try { parsed = JSON.parse(document.getElementById('canon-json').value); }
-  catch (e) { toast(`Invalid JSON: ${e.message}`, 'error'); return; }
-
-  const done = busy(btn);
-  try {
-    if (mode === 'save') {
-      const r = await api.updateCanonical(id, parsed);
-      toast(`Saved and synced — ${r.path || id}`, 'success', 5000);
-    } else {
-      const r = await api.syncPlaybook(id, parsed);
-      toast(`Playbook synced — ${r.playbook_path || id}`, 'success', 5000);
-    }
-    closeModal();
-  } catch (e) {
-    toast(`Failed: ${e.message}`, 'error', 7000);
-  } finally { done(); }
-}
 
 // ---------------------------------------------------------------------------
 
