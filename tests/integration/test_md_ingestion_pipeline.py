@@ -14,6 +14,11 @@ from orchestrator.runtime import EngineRuntime
 from tools.adapters.mock import build_mock_registry
 
 TENANT = "tenant-northwind"
+# Markdown files cannot name their own approvers; the caller must (two distinct people).
+DEV_APPROVERS = {
+    "process_owner_approver": "owner.dev@example.test",
+    "security_reviewer_approver": "reviewer.dev@example.test",
+}
 _REAL_KB_SOPS = Path(__file__).resolve().parents[2] / "knowledge_base" / "sops"
 if not _REAL_KB_SOPS.exists():
     # Fallback when running inside git worktree where gitignored knowledge_base lives in parent repo root
@@ -25,7 +30,7 @@ if not _REAL_KB_SOPS.exists():
 def _make_md_runtime(md_dir: Path, *, include_pilot_sops: bool = False):
     hub = MockHubService(include_pilot_sops=include_pilot_sops)
     bindings = BindingRegistry(register_defaults=include_pilot_sops)
-    report = hub.load_markdown_directory(str(md_dir), tenant_id=TENANT, binding_registry=bindings)
+    report = hub.load_markdown_directory(str(md_dir), tenant_id=TENANT, binding_registry=bindings, **DEV_APPROVERS)
     registry, adapters = build_mock_registry(hang_seconds=0.05)
     rt = EngineRuntime(
         hub_service=hub,
@@ -221,7 +226,7 @@ steps:
         encoding="utf-8",
     )
     with pytest.raises(MarkdownSOPCompileError, match="AST violation|allowlist"):
-        compile_markdown_sop(str(evil_md))
+        compile_markdown_sop(str(evil_md), **DEV_APPROVERS)
 
     self_approved = tmp_path / "SOP-SELF-001.md"
     self_approved.write_text(
@@ -239,8 +244,16 @@ steps:
 """,
         encoding="utf-8",
     )
-    with pytest.raises(MarkdownSOPCompileError, match="two-person"):
-        compile_markdown_sop(str(self_approved))
+    # Approvers named inside the file are ignored: a file cannot approve itself.
+    compiled = compile_markdown_sop(str(self_approved), **DEV_APPROVERS)
+    assert {b.process_owner_approver for b in compiled.step_bindings} == {"owner.dev@example.test"}
+    assert {b.security_reviewer_approver for b in compiled.step_bindings} == {"reviewer.dev@example.test"}
+    # The caller cannot name the same person twice, and cannot leave approvers out.
+    with pytest.raises(MarkdownSOPCompileError, match="(?i)two-person"):
+        compile_markdown_sop(str(self_approved), process_owner_approver="same@example.test",
+                             security_reviewer_approver="same@example.test")
+    with pytest.raises(MarkdownSOPCompileError, match="required"):
+        compile_markdown_sop(str(self_approved), process_owner_approver="", security_reviewer_approver="")
 
 
 def test_shell_exec_blocks_command_injection_via_ticket_entity():

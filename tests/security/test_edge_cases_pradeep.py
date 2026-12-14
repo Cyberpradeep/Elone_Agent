@@ -80,12 +80,12 @@ def test_ec08_clearance_and_secret_inside_sop_blocked():
     priv, pub = generate_ed25519_keypair()
     secret_body = {"sop_id": "SOP-WIN-014", "version": "1.0.0", "title": "Leak", "steps": [{"cmd": "password=SuperSecret99!"}]}
     payload = _make_sop_payload(priv, classification=SOPClassificationEnum.RESTRICTED, body_override=secret_body)
-    client = HubClient(hub_public_key=pub, transport=lambda m, p, h, b: (200, payload.model_dump(mode="json")))
+    client = HubClient(hub_public_key=pub, hub_key_id="key-1", transport=lambda m, p, h, b: (200, payload.model_dump(mode="json")))
     with pytest.raises(CryptographicVerificationError):
         client.get_sop_by_id("SOP-WIN-014", TENANT, requester_clearance=4)
 
     clean_payload = _make_sop_payload(priv, classification=SOPClassificationEnum.RESTRICTED)
-    client_clean = HubClient(hub_public_key=pub, transport=lambda m, p, h, b: (200, clean_payload.model_dump(mode="json")))
+    client_clean = HubClient(hub_public_key=pub, hub_key_id="key-1", transport=lambda m, p, h, b: (200, clean_payload.model_dump(mode="json")))
     with pytest.raises(HubAuthorizationError):
         client_clean.get_sop_by_id("SOP-WIN-014", TENANT, requester_clearance=2)
 

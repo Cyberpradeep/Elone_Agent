@@ -1,3 +1,9 @@
+"""Asset inventory lookup (employee, device, OS, address) from the asset CSV.
+
+Returns inventory only. It never reads or returns a password: credentials come from
+the vault through the CredentialBroker (or, in dev only, ELONE_DEV_CREDENTIALS_FILE).
+"""
+
 import os
 import csv
 import re
@@ -31,7 +37,7 @@ def _resolve_allowed_apps_csv() -> str:
 
 
 def list_all_assets(csv_path: str | None = None) -> list[dict]:
-    """Load normalized device/employee rows from Asset Management CSV."""
+    """Load normalized device/employee inventory rows from the Asset Management CSV (no passwords)."""
     path = _resolve_asset_csv(csv_path)
     if not path or not os.path.exists(path):
         return []
@@ -51,7 +57,6 @@ def list_all_assets(csv_path: str | None = None) -> list[dict]:
                     "target_os": target_os,
                     "hostname": clean_row.get("DV_IP", "").strip(),
                     "username": clean_row.get("DV_USER", "").strip(),
-                    "password": clean_row.get("DV_PASS", "").strip(),
                 })
     except Exception as e:
         print(f"[Warning] Asset CSV load failed: {e}")
@@ -83,17 +88,6 @@ def lookup_asset_by_identifier(identifier: str) -> dict | None:
         if len(first_matches) == 1:
             return dict(first_matches[0])
     return None
-
-
-def lookup_credentials_for_host(hostname: str) -> tuple[str | None, str | None]:
-    """Return (username, password) for an execution adapter targeting hostname."""
-    if not hostname:
-        return None, None
-    clean = hostname.strip().lower()
-    for asset in list_all_assets():
-        if asset["hostname"].strip().lower() == clean:
-            return asset.get("username") or None, asset.get("password") or None
-    return None, None
 
 
 def is_application_allowed(emp_id: str, app_or_exe: str) -> bool:

@@ -3,6 +3,11 @@
 Starts the real FastAPI engine (with Track A controls, approvals, autonomy,
 reports, webhooks AND Track B discovery, executor, verifier, audit, evidence,
 SSE outbox stream, telemetry) serving the built React UI at http://127.0.0.1:8100.
+
+This launcher is dev only: it uses the mock Hub and demo tokens, so in ELONE_ENV=uat/prod the
+startup safety check refuses to start it. Shell commands are simulated unless --real-shell is
+given (dev only). Markdown SOPs load only when ELONE_DEV_MD_PROCESS_OWNER and
+ELONE_DEV_MD_SECURITY_REVIEWER name two distinct approvers; nothing is defaulted.
 """
 
 import argparse
@@ -42,6 +47,7 @@ from hub_client.webhooks import HubWebhookReceiver  # noqa: E402
 from orchestrator.output_validator import SafeStepOutputValidator, build_live_output_validator  # noqa: E402
 from orchestrator.runtime import EngineRuntime  # noqa: E402
 from shared.asset_lookup import lookup_asset_by_identifier  # noqa: E402
+from shared.environment import StartupFlags, assert_startup_safe, hub_public_key_configured, require_dev  # noqa: E402
 from tools.adapters.mock import build_mock_registry  # noqa: E402
 from tools.adapters.real.shell_exec import RealShellExec  # noqa: E402
 
@@ -70,6 +76,15 @@ def _resolve_default_samples(*, real_shell: bool) -> dict[str, str]:
         elif comp_name:
             samples["hostname"] = comp_name
     return samples
+
+
+def _dev_md_approvers() -> tuple[str, str] | None:
+    """The two approvers named for dev markdown loading, or None if not both are set."""
+    owner = os.environ.get("ELONE_DEV_MD_PROCESS_OWNER", "").strip()
+    reviewer = os.environ.get("ELONE_DEV_MD_SECURITY_REVIEWER", "").strip()
+    if not owner or not reviewer:
+        return None
+    return owner, reviewer
 
 
 def _build_resource_locks(repo_root: str) -> SqliteLockManager:
@@ -123,7 +138,7 @@ def _pilot_bindings() -> BindingRegistry:
         ("SOP-BKP-003", 2, "backup_api", "run_backup", [ParameterBinding(param_name="policy", source=ParameterSourceEnum.SOP_CONSTANT, source_key="policy", static_value="FullDaily")]),
     ]
     for sop_id, step_num, tool, op, params in entries:
-        reg.register(StepBinding(
+        reg.register(dev_only=True, binding=StepBinding(
             sop_id=sop_id, sop_version="1.0.0", step_number=step_num, tool_name=tool, operation=op,
             parameter_bindings=params, process_owner_approver="lead_ops@northwind.com",
             security_reviewer_approver="sec_reviewer@northwind.com",
@@ -142,17 +157,30 @@ def main() -> None:
     parser.add_argument("--md-dir", type=str, default=None, help="Directory of Ingestion .md + YAML SOP files to load into MockHubService")
     parser.add_argument("--md-only", action="store_true", help="Load only .md SOPs (omit the 4 built-in pilot SOPs)")
     parser.add_argument("--no-md", action="store_true", help="Skip auto-loading knowledge_base/sops .md playbooks")
-    parser.add_argument("--mock-shell", action="store_true", help="Simulate shell_exec commands in memory instead of running RealShellExec")
+    parser.add_argument("--real-shell", action="store_true",
+                        help="Run shell_exec commands for real via RealShellExec (ELONE_ENV=dev only; default is simulated)")
     args = parser.parse_args()
     load_dotenv()
+
+    md_approvers = _dev_md_approvers()
+    load_md = not args.no_md and md_approvers is not None
+    assert_startup_safe(StartupFlags(
+        real_shell=args.real_shell,
+        markdown_sop_loading=load_md,
+        mock_hub=True,
+        demo_tokens=True,
+        hub_public_key_configured=hub_public_key_configured(),
+    ))
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     audit_db_path = _runtime_db_path("ELONE_AUDIT_DB_PATH", os.path.join(repo_root, "data", "engine_audit.sqlite"))
     db = AuditDatabase(audit_db_path)
     audit, evidence, issues = SqliteAuditStore(db), EvidenceStore(db), IssueBoard()
     registry, _ = build_mock_registry(hang_seconds=0.1)
-    real_shell = not args.mock_shell
+    real_shell = bool(args.real_shell)
     if real_shell:
+        require_dev("--real-shell")
+        print("WARNING: --real-shell is ON: allowlisted read-only shell_exec commands will run on real hosts.", flush=True)
         registry.register_adapter(RealShellExec(), granted_scopes={"shell.read", "shell.execute"})
     logging.getLogger("console").info(
         "Shell execution mode: %s (solandra/email remain mock)",
@@ -164,10 +192,17 @@ def main() -> None:
     default_md_dir = os.path.join(repo_root, "knowledge_base", "sops")
     telemetry, bus, hub = TelemetryCollector(), get_event_bus(), MockHubService(include_pilot_sops=not args.md_only)
     md_loaded_ids: list[str] = []
-    if not args.no_md:
+    if not args.no_md and md_approvers is None:
+        logging.getLogger("console").warning(
+            "Markdown SOPs not loaded: set ELONE_DEV_MD_PROCESS_OWNER and ELONE_DEV_MD_SECURITY_REVIEWER "
+            "to two distinct approvers (dev only)")
+    if load_md:
         md_target = args.md_dir or (default_md_dir if os.path.isdir(default_md_dir) else None)
         if md_target:
-            md_report = hub.load_markdown_directory(md_target, tenant_id=TENANT, binding_registry=bindings)
+            md_report = hub.load_markdown_directory(
+                md_target, tenant_id=TENANT, binding_registry=bindings,
+                process_owner_approver=md_approvers[0], security_reviewer_approver=md_approvers[1],
+            )
             md_loaded_ids = list(md_report["loaded"])
             logging.getLogger("console").info(
                 "Loaded .md SOPs from %s: loaded=%s rejected=%s",

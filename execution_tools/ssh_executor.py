@@ -1,9 +1,9 @@
+"""Run a command locally or over SSH. Never elevates: privileged work belongs on a JEA endpoint."""
+
 import os
 import re
 import socket
 import subprocess
-import tempfile
-import uuid
 from typing import Any, Dict
 # pyrefly: ignore [missing-import]
 import paramiko
@@ -49,7 +49,7 @@ def run_remote_ssh_command(
     """Executes a shell command on a target machine over SSH via Paramiko.
 
     Dynamically handles local machine direct execution or remote SSH execution.
-    Auto-detects elevated commands and manages connection lifecycles cleanly.
+    Never elevates; credentials must be passed in (vault or dev credentials file), with no default.
     """
     if not hostname or not isinstance(hostname, str):
         hostname = "localhost"
@@ -74,10 +74,8 @@ def run_remote_ssh_command(
 
     is_local = host_lower in local_identifiers
 
-    # Elevated command detection
-    elevated_keywords = {"chkdsk", "sfc", "dism", "diskpart", "netsh", "gpupdate"}
-    cmd_first_word = command.strip().split()[0].lower() if command.strip() else ""
-    is_elevated_cmd = elevated or (cmd_first_word in elevated_keywords)
+    if elevated:
+        return _needs_jea_result(command, hostname, "Elevated execution was requested")
 
     # Local execution fast-path
     if is_local:
@@ -100,34 +98,8 @@ def run_remote_ssh_command(
             stderr = completed.stderr.strip()
             exit_code = completed.returncode
 
-            # Local elevated scheduled task retry fallback
             if exit_code in (3, 5) or "access is denied" in stderr.lower() or "privileges" in stderr.lower():
-                if is_elevated_cmd:
-                    task_name = f"L1Agent_Elevated_{uuid.uuid4().hex[:8]}"
-                    temp_out = os.path.join(tempfile.gettempdir(), f"{task_name}.log")
-
-                    elevated_ps = (
-                        f'$TaskName = "{task_name}"; '
-                        f'$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c {command} > {temp_out} 2>&1"; '
-                        f'Register-ScheduledTask -TaskName $TaskName -Action $Action -User "NT AUTHORITY\\SYSTEM" -RunLevel Highest -Force | Out-Null; '
-                        f'Start-ScheduledTask -TaskName $TaskName; '
-                        f'Start-Sleep -Seconds 3; '
-                        f'if (Test-Path "{temp_out}") {{ Get-Content "{temp_out}" -Raw }}; '
-                        f'Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false | Out-Null; '
-                        f'if (Test-Path "{temp_out}") {{ Remove-Item "{temp_out}" -Force | Out-Null }}'
-                    )
-
-                    elev_run = subprocess.run(
-                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", elevated_ps],
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_seconds + 10,
-                    )
-
-                    if elev_run.returncode == 0 and elev_run.stdout.strip():
-                        stdout = elev_run.stdout.strip()
-                        stderr = ""
-                        exit_code = 0
+                return _needs_jea_result(command, hostname, stderr or f"Exit code {exit_code}", exit_code=exit_code)
 
             return {
                 "success": exit_code == 0,
@@ -152,8 +124,18 @@ def run_remote_ssh_command(
 
     # Remote Paramiko SSH execution path
     resolved_target = resolve_remote_target(hostname)
-    user = username or os.environ.get("SSH_USERNAME", "Administrator")
-    pwd = password or os.environ.get("SSH_PASSWORD", "Password123!")
+    if not username or not password:
+        return {
+            "success": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "No credential available for this host; credentials come only from the vault",
+            "command": command,
+            "hostname": hostname,
+            "error": "CREDENTIAL_MISSING",
+            "protocol": "ssh",
+        }
+    user, pwd = username, password
 
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -204,3 +186,16 @@ def run_remote_ssh_command(
         }
     finally:
         client.close()
+
+
+def _needs_jea_result(command: str, hostname: str, reason: str, exit_code: int = 5) -> Dict[str, Any]:
+    """A clear, non-retryable failure for anything that would need local elevation."""
+    return {
+        "success": False,
+        "exit_code": exit_code or 5,
+        "stdout": "",
+        "stderr": f"Command needs elevated rights: it needs a JEA endpoint with this capability ({reason[:200]})",
+        "command": command,
+        "hostname": hostname,
+        "protocol": "local",
+    }

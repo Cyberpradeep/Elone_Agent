@@ -205,6 +205,7 @@ def test_hub_client_get_sop_by_id_success(test_hub_keys):
     client = HubClient(
         client_cert=("client.crt", "client.key"),
         hub_public_key=pub_hex,
+        hub_key_id="hub-key-1",
         transport=mock_transport,
     )
 
@@ -216,7 +217,7 @@ def test_hub_client_get_sop_by_id_success(test_hub_keys):
     # Verify security headers
     assert "Bearer" in captured_headers["Authorization"]
     assert captured_headers["X-Tenant-ID"] == "tenant-northwind"
-    assert captured_headers["X-Client-Cert-Thumbprint"] == "mtls_verified"
+    assert "X-Client-Cert-Thumbprint" not in captured_headers  # mTLS is proven by the TLS layer, not a header
 
 
 def test_hub_client_tampered_sop_raises_verification_error(test_hub_keys):
@@ -250,7 +251,7 @@ def test_hub_client_tampered_sop_raises_verification_error(test_hub_keys):
     def mock_transport(method, url, headers, body):
         return 200, mock_response
 
-    client = HubClient(hub_public_key=pub_hex, transport=mock_transport)
+    client = HubClient(hub_public_key=pub_hex, hub_key_id="hub-key-1", transport=mock_transport)
 
     with pytest.raises(CryptographicVerificationError, match="Canonical hash mismatch|INVALID_SIGNATURE"):
         client.get_sop_by_id("SOP-WIN-014", tenant_id="tenant-northwind")

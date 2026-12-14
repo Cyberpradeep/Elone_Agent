@@ -5,9 +5,14 @@ Pipeline (or stored in knowledge_base/sops/**/*.md), enforces command AST
 allowlisting and prompt sanitization at Hub ingest time, and compiles each
 playbook into canonical body JSON + two-person StepBindings so MockHubService
 can serve Ed25519-signed payloads without the Execution Engine touching disk.
+
+Dev only (ELONE_ENV=dev). Approvers are never invented and never taken from the
+SOP file itself (a file cannot approve itself): the caller must name two distinct,
+real approvers. Bindings compiled here are registered as dev-only.
 """
 
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,6 +28,9 @@ from execution_tools.ast_sandbox import (
     scan_commands_for_ast_threats,
 )
 from hub_security.sanitizer import escape_prompt_delimiters
+from shared.environment import require_dev
+
+logger = logging.getLogger(__name__)
 
 _TEMPLATE_VAR_RE = re.compile(r"\{\{\s*(entities|variables)\.([A-Za-z0-9_.-]+)\s*\}\}")
 
@@ -239,11 +247,16 @@ def compile_markdown_sop(
     filepath: str,
     *,
     tenant_id: str = "tenant-northwind",
-    process_owner_approver: str = "ingestion_owner@northwind.com",
-    security_reviewer_approver: str = "sec_reviewer@northwind.com",
+    process_owner_approver: str,
+    security_reviewer_approver: str,
 ) -> CompiledMarkdownSOP:
-    """Compile one Ingestion Pipeline .md + YAML file into Hub JSON + StepBindings."""
-    if process_owner_approver == security_reviewer_approver:
+    """Compile one Ingestion Pipeline .md + YAML file into Hub JSON + StepBindings (dev only)."""
+    require_dev("Markdown SOP loading")
+    owner = str(process_owner_approver or "").strip()
+    reviewer = str(security_reviewer_approver or "").strip()
+    if len(owner) < 3 or len(reviewer) < 3:
+        raise MarkdownSOPCompileError("Both a process owner approver and a security reviewer approver are required")
+    if owner == reviewer:
         raise MarkdownSOPCompileError(
             "Two-person approval rule requires distinct process_owner and security_reviewer"
         )
@@ -283,10 +296,8 @@ def compile_markdown_sop(
     if not isinstance(raw_steps, list) or not raw_steps:
         raise MarkdownSOPCompileError(f"Playbook '{sop_id}' has no executable steps")
 
-    owner = str(fm.get("process_owner_approver") or process_owner_approver).strip()
-    reviewer = str(fm.get("security_reviewer_approver") or security_reviewer_approver).strip()
-    if owner == reviewer:
-        raise MarkdownSOPCompileError(f"Playbook '{sop_id}' violates two-person approval rule")
+    if fm.get("process_owner_approver") or fm.get("security_reviewer_approver"):
+        logger.warning("Ignoring approvers named inside playbook '%s': a file cannot approve itself", sop_id)
 
     compiled_steps: List[Dict[str, Any]] = []
     step_bindings: List[StepBinding] = []
@@ -390,8 +401,11 @@ def load_markdown_directory(
     directory: str,
     *,
     tenant_id: str = "tenant-northwind",
+    process_owner_approver: str,
+    security_reviewer_approver: str,
 ) -> Tuple[List[CompiledMarkdownSOP], List[Dict[str, str]]]:
-    """Load all .md SOP playbooks from a directory recursively, returning (compiled, rejected)."""
+    """Load all .md SOP playbooks from a directory recursively, returning (compiled, rejected). Dev only."""
+    require_dev("Markdown SOP loading")
     root = Path(directory)
     if not root.exists():
         return [], []
@@ -402,7 +416,11 @@ def load_markdown_directory(
         if md_path.name.lower() == "index.md":
             continue
         try:
-            compiled.append(compile_markdown_sop(str(md_path), tenant_id=tenant_id))
+            compiled.append(compile_markdown_sop(
+                str(md_path), tenant_id=tenant_id,
+                process_owner_approver=process_owner_approver,
+                security_reviewer_approver=security_reviewer_approver,
+            ))
         except Exception as exc:
             rejected.append({"path": str(md_path), "reason": str(exc)})
     return compiled, rejected

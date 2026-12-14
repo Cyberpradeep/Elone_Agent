@@ -2,6 +2,11 @@ import os
 from dotenv import load_dotenv
 load_dotenv()
 
+from shared.environment import StartupFlags, assert_startup_safe, is_dev
+
+# Legacy prototype server: its unauthenticated routes (ELONE_ALLOW_UNSAFE_LEGACY=true) are refused in uat/prod.
+assert_startup_safe(StartupFlags(legacy_server=os.getenv("ELONE_ALLOW_UNSAFE_LEGACY", "false").lower() == "true"))
+
 import datetime
 import json
 import queue
@@ -52,7 +57,7 @@ app = FastAPI(title="EloneAgent API")
 
 def _require_legacy_prototype_enabled() -> None:
     """Fail closed: legacy unauthenticated prototype routes are disabled by default (PR-18)."""
-    if os.getenv("ELONE_ALLOW_UNSAFE_LEGACY", "false").lower() != "true":
+    if not is_dev() or os.getenv("ELONE_ALLOW_UNSAFE_LEGACY", "false").lower() != "true":
         raise HTTPException(status_code=410, detail="LEGACY_ROUTE_DISABLED: Use authenticated /api/v1 endpoints.")
 
 

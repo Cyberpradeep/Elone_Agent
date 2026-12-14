@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from contracts.execution import InvocationOutcomeEnum
 from contracts.tools import DEFAULT_REDACT_FIELDS, ToolContractError, ToolSpec
+from shared.environment import require_dev
 from tools.adapters.base import Adapter, AdapterResult, build_result, invoke_adapter
 from tools.registry.specs import ALL_TOOL_SPECS
 
@@ -71,6 +72,8 @@ class ToolRegistry:
 
     def register_adapter(self, adapter: Adapter, granted_scopes: Iterable[str] = ()) -> None:
         """Install an adapter for a registered tool and record the scopes granted to it."""
+        if getattr(adapter, "dev_only", False):
+            require_dev(f"{type(adapter).__name__} adapter")
         spec = self.get_spec(adapter.tool_name)
         if adapter.spec != spec:
             raise ToolContractError(

@@ -182,7 +182,9 @@ steps:
 """
     md_file = tmp_path / "SOP-L1-APP-001.md"
     md_file.write_text(md_text, encoding="utf-8")
-    hub.load_markdown_directory(str(tmp_path), tenant_id=TENANT, binding_registry=bindings)
+    hub.load_markdown_directory(str(tmp_path), tenant_id=TENANT, binding_registry=bindings,
+                                process_owner_approver="owner.dev@example.test",
+                                security_reviewer_approver="reviewer.dev@example.test")
 
     calls = []
 

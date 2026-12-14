@@ -19,6 +19,7 @@ from hub_client.crypto import (
     generate_ed25519_keypair,
     sign_canonical_payload,
 )
+from shared.environment import require_dev
 
 
 class HubConnectionError(Exception):
@@ -35,7 +36,6 @@ class MockHubService:
         key_id: str = "hub-key-2026-v1",
         *,
         include_pilot_sops: bool = True,
-        md_directory: Optional[str] = None,
     ):
         self.key_id = key_id
         self._private_key_hex, self._public_key_hex = generate_ed25519_keypair()
@@ -47,8 +47,6 @@ class MockHubService:
         self._sop_requests: List[Dict[str, Any]] = []
         if include_pilot_sops:
             self._init_pilot_sops()
-        if md_directory:
-            self.load_markdown_directory(md_directory)
 
     def _init_pilot_sops(self) -> None:
         """Seed the mock hub with the 4 pilot synthetic SOPs."""
@@ -174,7 +172,7 @@ class MockHubService:
         self._sop_bindings[compiled.sop_id] = bindings
         if binding_registry is not None:
             for binding in bindings:
-                binding_registry.register(binding)
+                binding_registry.register(binding, dev_only=True)
         return bindings
 
     def load_markdown_file(
@@ -183,11 +181,18 @@ class MockHubService:
         *,
         tenant_id: str = "tenant-northwind",
         binding_registry: Optional[Any] = None,
+        process_owner_approver: str,
+        security_reviewer_approver: str,
     ) -> List[Any]:
-        """Compile, Ed25519-sign, and publish a single Ingestion .md SOP file."""
+        """Compile, Ed25519-sign, and publish a single Ingestion .md SOP file. Dev only."""
         from hub_client.md_loader import compile_markdown_sop
 
-        compiled = compile_markdown_sop(filepath, tenant_id=tenant_id)
+        require_dev("Markdown SOP loading (MockHubService)")
+        compiled = compile_markdown_sop(
+            filepath, tenant_id=tenant_id,
+            process_owner_approver=process_owner_approver,
+            security_reviewer_approver=security_reviewer_approver,
+        )
         return self._register_compiled_md(compiled, binding_registry=binding_registry)
 
     def load_markdown_directory(
@@ -196,11 +201,21 @@ class MockHubService:
         *,
         tenant_id: str = "tenant-northwind",
         binding_registry: Optional[Any] = None,
+        process_owner_approver: str,
+        security_reviewer_approver: str,
     ) -> Dict[str, Any]:
-        """Compile, sign, and register all valid Ingestion .md SOPs under a directory."""
+        """Compile, sign, and register all valid Ingestion .md SOPs under a directory. Dev only.
+
+        The caller names the two approvers; nothing is defaulted or read from the files.
+        """
         from hub_client.md_loader import load_markdown_directory as _load_dir
 
-        compiled_list, rejected = _load_dir(directory, tenant_id=tenant_id)
+        require_dev("Markdown SOP loading (MockHubService)")
+        compiled_list, rejected = _load_dir(
+            directory, tenant_id=tenant_id,
+            process_owner_approver=process_owner_approver,
+            security_reviewer_approver=security_reviewer_approver,
+        )
         loaded_ids: List[str] = []
         for compiled in compiled_list:
             self._register_compiled_md(compiled, binding_registry=binding_registry)
@@ -209,11 +224,11 @@ class MockHubService:
         return {"loaded": loaded_ids, "rejected": rejected}
 
     def register_all_bindings(self, binding_registry: Any) -> int:
-        """Register all compiled StepBindings for Hub-loaded .md SOPs into a BindingRegistry."""
+        """Register all compiled StepBindings for Hub-loaded .md SOPs into a BindingRegistry (as dev-only)."""
         count = 0
         for bindings in self._sop_bindings.values():
             for binding in bindings:
-                binding_registry.register(binding)
+                binding_registry.register(binding, dev_only=True)
                 count += 1
         return count
 

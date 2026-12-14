@@ -1,9 +1,9 @@
+"""Run a command locally or over WinRM. Never elevates: privileged work belongs on a JEA endpoint."""
+
 import os
 import re
 import socket
 import subprocess
-import tempfile
-import uuid
 from typing import Any, Dict
 # pyrefly: ignore [missing-import]
 import winrm
@@ -50,7 +50,9 @@ def run_remote_command(
     Dynamically resolves local vs remote machine using socket DNS, COMPUTERNAME, and local IP.
     If target matches local machine, uses direct local subprocess execution (0 network overhead).
     For remote hosts, connects via PyWinRM over HTTP (port 5985) with automatic mDNS resolution fallback.
-    Supports administrative elevation handling for administrative commands (e.g., chkdsk, sfc).
+    Never elevates: a command that needs administrator rights fails with a clear message,
+    because privileged actions must go through a JEA endpoint that grants that capability.
+    Credentials must be passed in (from the vault or the dev credentials file); there is no default.
     """
     if not hostname or not isinstance(hostname, str):
         hostname = "localhost"
@@ -76,10 +78,8 @@ def run_remote_command(
 
     is_local = host_lower in local_identifiers
 
-    # Detect if command requires elevated privileges
-    elevated_keywords = {"chkdsk", "sfc", "dism", "diskpart", "netsh", "gpupdate"}
-    cmd_first_word = command.strip().split()[0].lower() if command.strip() else ""
-    is_elevated_cmd = elevated or (cmd_first_word in elevated_keywords)
+    if elevated:
+        return _needs_jea_result(command, hostname, "Elevated execution was requested")
 
     # Local host execution path (0 network overhead, 100% native execution)
     if is_local:
@@ -102,34 +102,8 @@ def run_remote_command(
             stderr = completed.stderr.strip()
             exit_code = completed.returncode
 
-            # Automatic Elevated Retry for Access Denied local errors if elevated execution is needed
             if exit_code in (3, 5) or "access is denied" in stderr.lower() or "privileges" in stderr.lower():
-                if is_elevated_cmd:
-                    task_name = f"L1Agent_Elevated_{uuid.uuid4().hex[:8]}"
-                    temp_out = os.path.join(tempfile.gettempdir(), f"{task_name}.log")
-
-                    elevated_ps = (
-                        f'$TaskName = "{task_name}"; '
-                        f'$Action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c {command} > {temp_out} 2>&1"; '
-                        f'Register-ScheduledTask -TaskName $TaskName -Action $Action -User "NT AUTHORITY\\SYSTEM" -RunLevel Highest -Force | Out-Null; '
-                        f'Start-ScheduledTask -TaskName $TaskName; '
-                        f'Start-Sleep -Seconds 3; '
-                        f'if (Test-Path "{temp_out}") {{ Get-Content "{temp_out}" -Raw }}; '
-                        f'Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false | Out-Null; '
-                        f'if (Test-Path "{temp_out}") {{ Remove-Item "{temp_out}" -Force | Out-Null }}'
-                    )
-
-                    elev_run = subprocess.run(
-                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", elevated_ps],
-                        capture_output=True,
-                        text=True,
-                        timeout=timeout_seconds + 10,
-                    )
-
-                    if elev_run.returncode == 0 and elev_run.stdout.strip():
-                        stdout = elev_run.stdout.strip()
-                        stderr = ""
-                        exit_code = 0
+                return _needs_jea_result(command, hostname, stderr or f"Exit code {exit_code}", exit_code=exit_code)
 
             return {
                 "success": exit_code == 0,
@@ -151,9 +125,18 @@ def run_remote_command(
             }
 
     # Remote host execution path via PyWinRM with dynamic target resolution fallback
+    if not username or not password:
+        return {
+            "success": False,
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "No credential available for this host; credentials come only from the vault",
+            "command": command,
+            "hostname": hostname,
+            "error": "CREDENTIAL_MISSING",
+        }
+    user, pwd = username, password
     resolved_target = resolve_remote_target(hostname)
-    user = username or os.environ.get("WINRM_USERNAME", "Administrator")
-    pwd = password or os.environ.get("WINRM_PASSWORD", "Password123!")
     endpoint = f"http://{resolved_target}:5985/wsman"
 
     user_formats = [user]
@@ -205,4 +188,16 @@ def run_remote_command(
         "command": command,
         "hostname": hostname,
         "error": str(last_error),
+    }
+
+
+def _needs_jea_result(command: str, hostname: str, reason: str, exit_code: int = 5) -> Dict[str, Any]:
+    """A clear, non-retryable failure for anything that would need local elevation."""
+    return {
+        "success": False,
+        "exit_code": exit_code or 5,
+        "stdout": "",
+        "stderr": f"Command needs elevated rights: it needs a JEA endpoint with this capability ({reason[:200]})",
+        "command": command,
+        "hostname": hostname,
     }
