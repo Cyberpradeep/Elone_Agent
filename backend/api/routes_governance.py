@@ -67,6 +67,7 @@ from agents.a6_hub.publisher import (
     write_okf_playbook,
 )
 from agents.a6_hub.retrieval_catalog import normalize_clearance
+from utils.ed25519_signing import SigningKeyUnavailable, load_signing_key, sign_canonical_file
 from agents.a5_review.draft_store import purge_staged_draft
 from agents.a1_ingestion import extract_ordered_sop_content
 from agents.a2_structuring.canonical_builder import (
@@ -596,6 +597,9 @@ async def api_governance_publish_sop(request: Request):
         prev_gates = target_job.gate_results
         prev_hist_len = len(target_job.history)
 
+        # Fail closed: every published SOP must be Ed25519-signed, so refuse before anything is written.
+        signing_key = load_signing_key()
+
         governance_ledger.publish_approved_sop(
             job_id=target_job.job_id,
             current_content_sha256=target_job.content_sha256,
@@ -638,6 +642,11 @@ async def api_governance_publish_sop(request: Request):
                 uploaded_by=target_job.uploaded_by,
                 canonical_data=canonical_sop,
             )
+            published_canonical_path = os.path.join(
+                os.path.dirname(saved_playbook_path),
+                f"{os.path.splitext(os.path.basename(saved_playbook_path))[0]}.canonical.json",
+            )
+            sign_canonical_file(published_canonical_path, signing_key)
             indexed = retrieval_index.index_published_sop(canonical_sop)
             citation = indexed.citation if hasattr(indexed, "citation") else str(indexed)
         except Exception:
@@ -697,6 +706,11 @@ async def api_governance_publish_sop(request: Request):
         })
     except AuthAccessError:
         raise
+    except SigningKeyUnavailable as e:
+        return JSONResponse(
+            {"error": f"Publishing is blocked: {e}", "error_code": "signing_key_unavailable"},
+            status_code=503,
+        )
     except StaleApprovalError as e:
         return JSONResponse({"error": str(e), "error_code": e.error_code}, status_code=409)
     except NotApprovedError as e:

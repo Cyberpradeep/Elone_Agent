@@ -6,6 +6,8 @@ Usage (from backend/):
   python -m auth.cli issue-agent-token --tenant tn_northwind --clearance L1 --persona service_desk_agent
   python -m auth.cli list-users [--tenant tn_northwind]
   python -m auth.cli disable-user --username alice
+  python -m auth.cli gen-signing-key [--key-id hub-2026-01]
+  python -m auth.cli sign-published
 """
 
 import argparse
@@ -84,6 +86,67 @@ def _cmd_set_disabled(args: argparse.Namespace, disabled: bool) -> int:
     return 0
 
 
+def _cmd_gen_signing_key(args: argparse.Namespace) -> int:
+    from utils.ed25519_signing import ENV_KEY_ID, ENV_PRIVATE_KEY, generate_keypair
+
+    private_hex, public_hex = generate_keypair()
+    print(json.dumps({
+        "key_id": args.key_id,
+        "algorithm": "Ed25519",
+        "private_key_hex": private_hex,
+        "public_key_hex": public_hex,
+        "env": {ENV_PRIVATE_KEY: private_hex, ENV_KEY_ID: args.key_id},
+    }, indent=2))
+    print(
+        "Keep private_key_hex secret (secret store / .env, never in git). "
+        "Give public_key_hex and key_id to the Execution Engine to pin.",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _cmd_sign_published(args: argparse.Namespace) -> int:
+    import glob
+    import os
+
+    from api.context import SOPS_DIR
+    from utils.ed25519_signing import SigningKeyUnavailable, load_signing_key, sidecar_path_for, sign_canonical_file
+
+    try:
+        key = load_signing_key()
+    except SigningKeyUnavailable as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+    signed, skipped = [], []
+    for path in sorted(glob.glob(os.path.join(SOPS_DIR, "**", "*.canonical.json"), recursive=True)):
+        stem = os.path.basename(path)[: -len(".canonical.json")]
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            skipped.append({"sop_id": stem, "reason": f"unreadable ({type(e).__name__})"})
+            continue
+        state = str(((data or {}).get("lifecycle") or {}).get("state") or "").lower() if isinstance(data, dict) else ""
+        if state != "published":
+            skipped.append({"sop_id": stem, "reason": f"not published (state '{state}')"})
+            continue
+        if not os.path.isfile(os.path.join(os.path.dirname(path), f"{stem}.md")):
+            skipped.append({"sop_id": stem, "reason": "playbook .md missing"})
+            continue
+        if os.path.exists(sidecar_path_for(path)):
+            skipped.append({"sop_id": stem, "reason": "already signed"})
+            continue
+        try:
+            rec = sign_canonical_file(path, key)
+            signed.append({"sop_id": rec["sop_id"], "version": rec["version"], "canonical_sha256": rec["canonical_sha256"]})
+        except Exception as e:
+            skipped.append({"sop_id": stem, "reason": f"signing failed: {e}"})
+
+    print(json.dumps({"key_id": key.key_id, "signed": signed, "skipped": skipped}, indent=2))
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Elone Governance Hub Auth Bootstrap CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -118,6 +181,11 @@ def main(argv=None) -> int:
     p_en = subparsers.add_parser("enable-user", help="Re-enable a user account")
     p_en.add_argument("--username", required=True)
 
+    p_gen = subparsers.add_parser("gen-signing-key", help="Generate an Ed25519 keypair for signing published SOPs (prints hex)")
+    p_gen.add_argument("--key-id", default="hub-ed25519-1")
+
+    subparsers.add_parser("sign-published", help="Sign already-published SOPs that have no signature sidecar (admin)")
+
     args = parser.parse_args(argv)
     if args.command == "create-user":
         return _cmd_create_user(args)
@@ -129,6 +197,10 @@ def main(argv=None) -> int:
         return _cmd_set_disabled(args, True)
     if args.command == "enable-user":
         return _cmd_set_disabled(args, False)
+    if args.command == "gen-signing-key":
+        return _cmd_gen_signing_key(args)
+    if args.command == "sign-published":
+        return _cmd_sign_published(args)
     return 1
 
 
